@@ -30,6 +30,11 @@ try:
 except ImportError:  # package-style test imports
     from scripts._hf_catalog_io import load_catalog, serialize_catalog
 
+try:
+    from _endpoint_refs import resolve_endpoint_ref
+except ImportError:  # package-style test imports
+    from scripts._endpoint_refs import resolve_endpoint_ref
+
 DEFAULT_DATA = ROOT / "src" / "llmcapa" / "data"
 
 # Model-family markers for records whose image output is an image-generation
@@ -99,8 +104,6 @@ def _source_url(record: dict[str, Any]) -> str | None:
             and "pricing" not in value.lower()
         ):
             return value
-    from _endpoint_refs import resolve_endpoint_ref
-
     for endpoint in extra.get("endpoints") or ():
         if isinstance(endpoint, int):
             endpoint = resolve_endpoint_ref(endpoint)

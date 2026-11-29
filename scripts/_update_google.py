@@ -177,7 +177,10 @@ GOOGLE_GEMINI_AUDIO_MODEL_SPECS = {
 
 def normalize_native_endpoint(model: dict) -> None:
     """Mark Google Gemini entries as using the native Google API."""
-    from _endpoint_refs import resolve_endpoint_ref
+    try:
+        from _endpoint_refs import resolve_endpoint_ref
+    except ImportError:  # package-style imports
+        from scripts._endpoint_refs import resolve_endpoint_ref
 
     extra = model.get("extra") or {}
     endpoints = extra.get("endpoints") or []
