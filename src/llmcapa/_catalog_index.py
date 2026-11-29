@@ -13,6 +13,7 @@ from importlib import resources
 from pathlib import Path
 from threading import RLock
 
+from ._masters import expand_tool_search
 from .models import Capability, RegionCapability
 
 _READ_ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, zlib.error)
@@ -432,7 +433,7 @@ class CatalogIndex:
         if not isinstance(record, dict):
             raise TypeError("Invalid capability record")
         try:
-            cap = Capability.from_dict(record)
+            cap = expand_tool_search(Capability.from_dict(record))
         except AttributeError as exc:
             raise ValueError("Invalid nested capability record") from exc
         self._objects[record_id] = cap
@@ -710,7 +711,9 @@ class CatalogMapping(Mapping):
 
     def matching_items(self, ids, kind, term):
         return list(
-            self.reader.matching_items(self.table, self.provider, ids, self._updates, set())
+            self.reader.matching_items(
+                self.table, self.provider, ids, self._updates, set()
+            )
         )
 
     def matching_values(self, ids, kind, term):

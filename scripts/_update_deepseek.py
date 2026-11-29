@@ -32,22 +32,12 @@ SOURCE_UPDATES = "https://api-docs.deepseek.com/updates/"
 SOURCE_THINKING = "https://api-docs.deepseek.com/guides/thinking_mode/"
 BASE_URL = "https://api.deepseek.com"
 BASE_URL_ANTHROPIC = "https://api.deepseek.com/anthropic"
-TOOL_SEARCH_SOURCE = "https://api-docs.deepseek.com/guides/tool_calls/"
-RESPONSES_API_SOURCE = "https://api-docs.deepseek.com/guides/responses_api/"
 DEEPSEEK_TOOL_SEARCH_SUPPORT = {
     # DeepSeek Flash supports deferred tool loading through the Responses and
     # Anthropic-compatible APIs. Chat Completions does not expose this protocol.
     "deepseek-flash": True,
     # The current V4 Pro model does not honor deferred tool loading.
     "deepseek-v4-pro": False,
-}
-DEEPSEEK_TOOL_SEARCH_DETAIL = {
-    "execution": ["client"],
-    "api_surfaces": ["responses", "messages"],
-    "extra": {
-        "source_urls": [TOOL_SEARCH_SOURCE, RESPONSES_API_SOURCE],
-        "protocol": "client-side deferred tool loading",
-    },
 }
 
 
@@ -58,20 +48,9 @@ def apply_deepseek_tool_search(model: dict) -> None:
     if support is None:
         return
     model["supports_tool_search"] = support
-    if support:
-        model["tool_search"] = {
-            **DEEPSEEK_TOOL_SEARCH_DETAIL,
-            "execution": list(DEEPSEEK_TOOL_SEARCH_DETAIL["execution"]),
-            "api_surfaces": list(DEEPSEEK_TOOL_SEARCH_DETAIL["api_surfaces"]),
-            "extra": {
-                **DEEPSEEK_TOOL_SEARCH_DETAIL["extra"],
-                "source_urls": list(
-                    DEEPSEEK_TOOL_SEARCH_DETAIL["extra"]["source_urls"]
-                ),
-            },
-        }
-    else:
-        model.pop("tool_search", None)
+    # The detail profile is master data in llmcapa._masters, attached at
+    # load time; records carry only the flag.
+    model.pop("tool_search", None)
 
 
 def base(
