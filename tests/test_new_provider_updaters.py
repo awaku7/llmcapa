@@ -438,7 +438,10 @@ def test_google_gemini4_modalities_match_official_model_pages():
         "gemini-4-neon": ["low", "medium", "high", "xhigh"],
     }
     path = ROOT / "src" / "llmcapa" / "data" / "google.json"
-    rows = {row["model_id"]: row for row in json.loads(path.read_text(encoding="utf-8"))["models"]}
+    rows = {
+        row["model_id"]: row
+        for row in json.loads(path.read_text(encoding="utf-8"))["models"]
+    }
 
     for model_id, thinking_levels in expected_levels.items():
         template = updater.template_for(model_id)
@@ -600,15 +603,21 @@ def test_openrouter_tool_search_is_provider_wide_and_limited_to_documented_apis(
 
     updater.apply_openrouter_tool_search(routes)
 
+    # The script writes only the flag; the detail profile is master data
+    # in llmcapa._masters and is attached at load time.
     for route in routes:
         assert route["supports_tool_search"] is True
-        assert route["tool_search"]["execution"] == ["server"]
-        assert route["tool_search"]["deferred_scope"] == "definition"
-        assert route["tool_search"]["api_surfaces"] == ["responses", "messages"]
-        assert route["tool_search"]["variants"] == ["regex"]
-        assert route["tool_search"]["status"] == "beta"
-    routes[0]["tool_search"]["variants"].append("test-only")
-    assert routes[1]["tool_search"]["variants"] == ["regex"]
+        assert "tool_search" not in route
+
+    from llmcapa._masters import tool_search_profile
+
+    profile = tool_search_profile("openrouter")
+    assert profile is not None
+    assert profile.execution == ("server",)
+    assert profile.deferred_scope == "definition"
+    assert profile.api_surfaces == ("responses", "messages")
+    assert profile.variants == ("regex",)
+    assert profile.status == "beta"
 
 
 def test_deepseek_tool_search_is_model_and_api_specific(monkeypatch, tmp_path):
@@ -645,10 +654,16 @@ def test_deepseek_tool_search_is_model_and_api_specific(monkeypatch, tmp_path):
 
     flash = by_id["deepseek-flash"]
     assert flash["supports_tool_search"] is True
-    assert flash["tool_search"]["execution"] == ["client"]
-    assert flash["tool_search"]["api_surfaces"] == ["responses", "messages"]
+    assert "tool_search" not in flash
     assert by_id["deepseek-v4-pro"]["supports_tool_search"] is False
     assert "tool_search" not in by_id["deepseek-v4-pro"]
+
+    from llmcapa._masters import tool_search_profile
+
+    profile = tool_search_profile("deepseek")
+    assert profile is not None
+    assert profile.execution == ("client",)
+    assert profile.api_surfaces == ("responses", "messages")
 
 
 def test_google_model_limits_and_audio_modalities_follow_model_pages():

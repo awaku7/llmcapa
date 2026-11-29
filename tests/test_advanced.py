@@ -397,6 +397,48 @@ def test_google_tool_search_support_follows_official_model_list():
     assert google_tool_search_support("gemini-2.5-pro") is None
 
 
+def test_tool_search_detail_attached_from_master():
+    from llmcapa._masters import TOOL_SEARCH_PROFILES, tool_search_profile
+
+    # Every provider that ships a master profile resolves its detail
+    # through the public helper even though records no longer carry it.
+    for provider, model_id in (
+        ("openai", "gpt-5.4"),
+        ("anthropic", "claude-opus-4-5"),
+        ("google", "gemini-3.6-flash"),
+    ):
+        detail = llmcapa.tool_search_detail(model_id, provider)
+        assert detail is not None
+        assert detail == tool_search_profile(provider)
+    assert set(TOOL_SEARCH_PROFILES) == {
+        "openai",
+        "azure-foundry",
+        "anthropic",
+        "google",
+        "openrouter",
+        "deepseek",
+    }
+
+
+def test_expand_tool_search_only_fills_missing():
+    from llmcapa._masters import expand_tool_search, tool_search_profile
+
+    base = {"provider": "openai", "model_id": "example", "supports_tool_search": True}
+    filled = expand_tool_search(Capability.from_dict(base))
+    assert filled.tool_search == tool_search_profile("openai")
+
+    explicit = Capability.from_dict({**base, "tool_search": {"execution": ["client"]}})
+    assert expand_tool_search(explicit) is explicit
+
+    unknown = Capability.from_dict({**base, "provider": "example-provider"})
+    assert expand_tool_search(unknown) is unknown
+
+    unsupported = Capability.from_dict(
+        {"provider": "openai", "model_id": "example", "supports_tool_search": False}
+    )
+    assert expand_tool_search(unsupported) is unsupported
+
+
 def test_azure_foundry_selects_supported_tasks_and_modalities():
     scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
     sys.path.insert(0, scripts_path)

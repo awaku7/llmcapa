@@ -167,3 +167,31 @@ def test_compact_lookup_blocks_preserve_candidates(monkeypatch):
         assert candidate_ids(conn, "numeric", "model-long-<version>") == {1, 2, 3}
         assert candidate_ids(conn, "numeric", "family-<version>") == {1}
         assert candidate_ids(conn, "prefix", "model-long-9") == set()
+
+
+def test_stored_record_drops_master_tool_search_profile():
+    from llmcapa._masters import tool_search_profile
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        supports_tool_search=True,
+        tool_search=tool_search_profile("openai"),
+    )
+    record = _catalog_db._stored_record(cap)
+    assert "tool_search" not in record
+    assert record["supports_tool_search"] is True
+
+
+def test_stored_record_keeps_explicit_tool_search_profile():
+    from llmcapa.models import ToolSearchCapability
+
+    explicit = ToolSearchCapability.from_dict({"execution": ["client"]})
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        supports_tool_search=True,
+        tool_search=explicit,
+    )
+    record = _catalog_db._stored_record(cap)
+    assert record["tool_search"] == explicit.to_dict()

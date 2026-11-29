@@ -18,7 +18,6 @@ import json
 import shutil
 import ssl
 import urllib.request
-from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -47,27 +46,18 @@ DYNAMIC_PRICE = -1_000_000.0
 
 # Effort values commonly accepted via OpenRouter reasoning_effort
 DEFAULT_EFFORT = ["none", "minimal", "low", "medium", "high", "xhigh"]
-TOOL_SEARCH_SOURCE = (
-    "https://openrouter.ai/docs/guides/features/server-tools/tool-search"
-)
-OPENROUTER_TOOL_SEARCH_DETAIL = {
-    "execution": ["server"],
-    "deferred_scope": "definition",
-    "api_surfaces": ["responses", "messages"],
-    "variants": ["regex"],
-    "status": "beta",
-    "extra": {
-        "source_url": TOOL_SEARCH_SOURCE,
-        "model_scope": "any upstream model",
-    },
-}
 
 
 def apply_openrouter_tool_search(models: list[dict]) -> None:
-    """Record OpenRouter's provider-side Tool Search on every catalog route."""
+    """Record OpenRouter's provider-side Tool Search on every catalog route.
+
+    Only the flag is written; the detail profile is master data in
+    llmcapa._masters and is attached at load time.
+    """
     for model in models:
         model["supports_tool_search"] = True
-        model["tool_search"] = deepcopy(OPENROUTER_TOOL_SEARCH_DETAIL)
+        model.pop("tool_search", None)
+
 
 # Synthetic "~latest" convenience aliases (not in API; keep for clients)
 # Prices are approximate shells from prior catalog / flagship rates.

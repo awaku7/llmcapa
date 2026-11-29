@@ -319,20 +319,14 @@ def parse_model_metadata(
         ("Input token limit", "context_window"),
         ("Output token limit", "max_output_tokens"),
     ):
-        match = re.search(
-            rf"(?i)\*\*{re.escape(label)}\*\*\s*([\d,]+)", markdown
-        )
+        match = re.search(rf"(?i)\*\*{re.escape(label)}\*\*\s*([\d,]+)", markdown)
         if match:
             metadata[key] = int(match.group(1).replace(",", ""))
 
     input_match = re.search(r"(?im)^.*?\*\*Inputs\*\*\s*([^\r\n]+)", markdown)
     output_match = re.search(r"(?im)^.*?\*\*Output\*\*\s*([^\r\n]+)", markdown)
-    inputs = (
-        _modalities_from_model_text(input_match.group(1)) if input_match else []
-    )
-    outputs = (
-        _modalities_from_model_text(output_match.group(1)) if output_match else []
-    )
+    inputs = _modalities_from_model_text(input_match.group(1)) if input_match else []
+    outputs = _modalities_from_model_text(output_match.group(1)) if output_match else []
     if inputs:
         metadata["input_modalities"] = inputs
         metadata["supports_vision"] = "image" in inputs
@@ -448,9 +442,7 @@ def apply_model_metadata(model: dict, metadata: dict[str, Any] | None) -> bool:
     return True
 
 
-def apply_model_token_limits(
-    model: dict, limits: dict[str, int | str] | None
-) -> bool:
+def apply_model_token_limits(model: dict, limits: dict[str, int | str] | None) -> bool:
     """Apply verified token limits and retain their source in model metadata."""
     return apply_model_metadata(model, limits)
 
@@ -1160,12 +1152,6 @@ TOOL_SEARCH_MODELS = {
     "gemini-3.8-flash",
     "gemini-3.6-flash",
 }
-TOOL_SEARCH_DETAIL = {
-    "execution": ["server", "client"],
-    "deferred_scope": "schema",
-    "api_surfaces": ["interactions"],
-    "status": "preview",
-}
 
 # Gemini API models in Google's official Interactions API support table
 # (https://ai.google.dev/gemini-api/docs/interactions, checked 2026-11-27).
@@ -1323,7 +1309,9 @@ def main() -> None:
         tool_search = google_tool_search_support(model["model_id"])
         if tool_search is not None:
             model["supports_tool_search"] = tool_search
-            model["tool_search"] = dict(TOOL_SEARCH_DETAIL)
+            # The detail profile is master data in llmcapa._masters,
+            # attached at load time; records carry only the flag.
+            model.pop("tool_search", None)
         apply_google_interactions_api(model)
 
     OUT.write_text(
