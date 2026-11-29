@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
+from ._masters import tool_search_profile
 from .models import Capability
 from .registry import Registry
 
@@ -132,6 +133,21 @@ def check_catalog(database: Path) -> None:
             raise RuntimeError("Invalid SQLite catalog block positions")
 
 
+def _stored_record(capability: Capability) -> dict:
+    """Serialize a capability for storage in the SQLite catalog.
+
+    A tool search profile that matches the provider master is derived
+    data: it is dropped from the stored record so that editing the
+    master reaches SQLite readers too (they re-attach it on load).
+    An explicit profile that differs from the master is kept.
+    """
+    record = capability.to_dict()
+    profile = tool_search_profile(capability.provider)
+    if profile is not None and record.get("tool_search") == profile.to_dict():
+        del record["tool_search"]
+    return record
+
+
 def build_catalog(destination: Path) -> None:
     """Build a clean snapshot, preserving the registry's lookup precedence."""
     sources = _catalog_sources()
@@ -205,7 +221,7 @@ def build_catalog(destination: Path) -> None:
                                 ),
                             ),
                         )
-                    pending.append(capability.to_dict())
+                    pending.append(_stored_record(capability))
                     if len(pending) == _BLOCK_SIZE:
                         flush_block()
                 return ids[key]
