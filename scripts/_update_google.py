@@ -177,15 +177,31 @@ GOOGLE_GEMINI_AUDIO_MODEL_SPECS = {
 
 def normalize_native_endpoint(model: dict) -> None:
     """Mark Google Gemini entries as using the native Google API."""
+    from _endpoint_refs import resolve_endpoint_ref
+
     extra = model.get("extra") or {}
     endpoints = extra.get("endpoints") or []
+    resolved = []
+    changed = False
     for endpoint in endpoints:
-        base_url = str(endpoint.get("base_url") or "")
-        if "generativelanguage.googleapis.com" in base_url:
-            endpoint["protocol"] = "google-generative-language"
-            endpoint["auth"] = "api-key"
-    if endpoints:
-        extra["endpoints"] = endpoints
+        current = endpoint
+        candidate = endpoint
+        if isinstance(endpoint, int):
+            candidate = resolve_endpoint_ref(endpoint)
+        if isinstance(candidate, dict):
+            base_url = str(candidate.get("base_url") or "")
+            if "generativelanguage.googleapis.com" in base_url and (
+                candidate.get("protocol") != "google-generative-language"
+                or candidate.get("auth") != "api-key"
+            ):
+                updated = dict(candidate)
+                updated["protocol"] = "google-generative-language"
+                updated["auth"] = "api-key"
+                current = updated
+                changed = True
+        resolved.append(current)
+    if endpoints and changed:
+        extra["endpoints"] = resolved
         model["extra"] = extra
 
 

@@ -99,7 +99,11 @@ def _source_url(record: dict[str, Any]) -> str | None:
             and "pricing" not in value.lower()
         ):
             return value
+    from _endpoint_refs import resolve_endpoint_ref
+
     for endpoint in extra.get("endpoints") or ():
+        if isinstance(endpoint, int):
+            endpoint = resolve_endpoint_ref(endpoint)
         if isinstance(endpoint, dict):
             value = endpoint.get("source")
             if isinstance(value, str) and value.startswith("http"):

@@ -366,7 +366,12 @@ def test_clairic_bundle_has_typed_extraction_and_documented_price():
     assert clairic["output_modalities"] == ["extraction"]
     assert clairic["pricing"]["input_per_1m"] == 0.1
     assert clairic["pricing"]["output_per_1m"] == 0.0
-    assert clairic["extra"]["endpoints"][0]["protocol"] == "workers-ai-rest"
+    endpoint = clairic["extra"]["endpoints"][0]
+    if isinstance(endpoint, int):
+        from llmcapa._masters import ENDPOINTS
+
+        endpoint = ENDPOINTS[endpoint]
+    assert endpoint["protocol"] == "workers-ai-rest"
     assert "reference_date" in clairic["extra"]["typed_extraction"]["request_fields"]
     assert "openai_compatible_base_url_template" not in clairic["extra"]
 
