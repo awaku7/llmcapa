@@ -145,7 +145,9 @@ def test_run_provider_compacts_updater_output_for_any_provider(tmp_path, monkeyp
             return 0
 
     monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
-    monkeypatch.setattr(refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess())
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
     monkeypatch.setattr(
         refresh, "unstaged_files", lambda: {"src/llmcapa/data/google.json"}
     )
@@ -957,3 +959,43 @@ def test_refresh_syncs_sqlite_once_after_provider_updates(
     refresh.refresh("all", 10, tmp_path / "report")
     expected = ["a", "b"] if actions else ["a", "b", "sync-db", "stage-db"]
     assert events == expected
+
+
+_MISSING = object()
+
+
+def _row_with_video(video: object) -> dict:
+    row = {
+        "model_id": "gemma-4-31B-it",
+        "context_window": 100,
+        "max_output_tokens": 10,
+    }
+    if video is not _MISSING:
+        row["video"] = video
+    return {"models": [row]}
+
+
+def test_refresh_preserves_zero_indexed_profile_reference():
+    previous = _row_with_video(0)
+    updated = _row_with_video(_MISSING)
+
+    assert refresh.preserve_known_capabilities(previous, updated) == 1
+    assert updated["models"][0]["video"] == 0
+    refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_refresh_validation_rejects_loss_of_zero_indexed_profile():
+    previous = _row_with_video(0)
+    updated = _row_with_video(_MISSING)
+
+    with pytest.raises(ValueError, match="documented video was lost"):
+        refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_refresh_keeps_refreshed_zero_indexed_profile():
+    previous = _row_with_video({"accepts_video_input": True})
+    updated = _row_with_video(0)
+
+    assert refresh.preserve_known_capabilities(previous, updated) == 0
+    assert updated["models"][0]["video"] == 0
+    refresh.validate_refreshed_catalog(previous, updated)
