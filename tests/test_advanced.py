@@ -250,6 +250,65 @@ def test_reasoning_mode_is_separate_from_reasoning_effort():
     assert unsupported.get_reasoning_mode_values() == []
 
 
+def test_openai_updater_merges_image_profile_ref(tmp_path, monkeypatch):
+    import json
+
+    scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
+    sys.path.insert(0, scripts_path)
+    try:
+        import _update_openai
+    finally:
+        sys.path.remove(scripts_path)
+
+    from llmcapa._masters import IMAGE_PROFILES
+
+    ref = 70  # the image profile index stored for gpt-image-1
+    profile = IMAGE_PROFILES[ref]
+    data_path = tmp_path / "openai.json"
+    data_path.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "model_id": "gpt-image-1",
+                        "provider": "openai",
+                        "image": ref,
+                        "extra": {},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    entry = {
+        "model_id": "gpt-image-1",
+        "provider": "openai",
+        "image": {
+            "generation": True,
+            "endpoints": {"image_api_generations": True},
+        },
+        "extra": {},
+    }
+    monkeypatch.setattr(_update_openai, "DATA", data_path)
+    monkeypatch.setattr(_update_openai, "detail", lambda _path: dict(entry))
+
+    def fake_fetch(url):
+        if url == _update_openai.MODELS_URL:
+            return "- [GPT Image 1](/api/docs/models/gpt-image-1.md)"
+        return "no tables here"
+
+    monkeypatch.setattr(_update_openai, "fetch", fake_fetch)
+
+    _update_openai.main()
+
+    updated = json.loads(data_path.read_text(encoding="utf-8"))
+    image = updated["models"][0]["image"]
+    assert isinstance(image, dict)
+    assert image["accepts_image_input"] == profile["accepts_image_input"]
+    assert image["source_url"] == profile["source_url"]
+    assert image["endpoints"] == {"image_api_generations": True}
+
+
 def test_openai_effort_parser_accepts_current_markdown_syntax(monkeypatch):
     scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
     sys.path.insert(0, scripts_path)
