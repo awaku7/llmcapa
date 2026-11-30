@@ -13,8 +13,10 @@ from pathlib import Path
 
 from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
 from ._masters import (
+    EXTRA_STRING_FIELDS,
     PROFILE_FIELDS,
     endpoint_ref,
+    extra_string_ref,
     huggingface_tag_ref,
     serialized_profile_ref,
     tool_search_profile,
@@ -153,6 +155,8 @@ def _stored_record(capability: Capability) -> dict:
     sub-objects that differ from every profile stay expanded.
     Hugging Face tags registered in the master dictionary are stored
     as tag indexes; unregistered tags stay as strings.
+    Shared extra strings (structured output source / scope) registered
+    in the master are stored as indexes; unregistered strings stay.
     """
     record = capability.to_dict()
     profile = tool_search_profile(capability.provider)
@@ -173,6 +177,13 @@ def _stored_record(capability: Capability) -> dict:
             converted.append(ref if ref is not None else tag)
         if converted != extra["huggingface_tags"]:
             record["extra"] = {**record["extra"], "huggingface_tags": converted}
+    if isinstance(extra, dict):
+        for key in EXTRA_STRING_FIELDS:
+            value = record["extra"].get(key)
+            if isinstance(value, str):
+                ref = extra_string_ref(key, value)
+                if ref is not None:
+                    record["extra"] = {**record["extra"], key: ref}
     for field in PROFILE_FIELDS:
         value = record.get(field)
         if isinstance(value, dict):

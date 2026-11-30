@@ -246,3 +246,19 @@ def test_stored_record_converts_huggingface_tags_to_refs():
         huggingface_tag_ref("license:apache-2.0"),
         "unregistered-tag",
     ]
+
+
+def test_stored_record_converts_extra_string_refs():
+    from llmcapa._masters import extra_string_ref
+
+    source = "https://docs.ollama.com/capabilities/structured-outputs"
+    cap = Capability(
+        provider="ollama",
+        model_id="example",
+        extra={"structured_output_source": source, "other": "keep-me"},
+    )
+    record = _catalog_db._stored_record(cap)
+    assert record["extra"]["structured_output_source"] == extra_string_ref(
+        "structured_output_source", source
+    )
+    assert record["extra"]["other"] == "keep-me"

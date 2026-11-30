@@ -63982,3 +63982,72 @@ def expand_huggingface_tags(record: dict) -> dict:
     ]
     expanded["extra"] = expanded_extra
     return expanded
+
+
+# Shared extra string values. A few extra keys repeat the same string
+# (a source URL or a scope note) across thousands of records; those
+# records carry an index into the per-key table instead. The load path
+# expands the indexes back to the strings, so the public extra payload
+# is unchanged. The tables are append-only: existing indexes never
+# change.
+EXTRA_STRING_PROFILES: dict[str, tuple[str, ...]] = {
+    "structured_output_scope": (
+        "local Ollama API; Ollama Cloud currently does not support structured outputs.",
+    ),
+    "structured_output_source": (
+        "https://docs.ai21.com/docs/overview",
+        "https://docs.allenai.org/",
+        "https://docs.arcee.ai/",
+        "https://seed.bytedance.com/",
+        "https://huggingface.co/cognitivecomputations",
+        "https://docs.inceptionlabs.ai/capabilities/structured-outputs",
+        "https://docs.morphllm.com/sdk/components/fast-models",
+        "https://nousresearch.com/",
+        "https://docs.ollama.com/capabilities/structured-outputs",
+        "https://docs.perplexity.ai/",
+        "https://docs.poolside.ai/",
+        "https://docs.relace.ai/docs/introduction",
+        "https://console.sakana.ai/models",
+        "https://thinkingmachines.ai/",
+        "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/structured-outputs",
+        "https://dev.writer.com/api-reference/completion-api/chat-completion",
+        "https://docs.z.ai/guides/capabilities/struct-output",
+    ),
+}
+
+_EXTRA_STRING_IDS: dict[str, dict[str, int]] = {
+    key: {value: index for index, value in enumerate(values)}
+    for key, values in EXTRA_STRING_PROFILES.items()
+}
+
+EXTRA_STRING_FIELDS: tuple[str, ...] = tuple(EXTRA_STRING_PROFILES)
+
+
+def extra_string_ref(key: str, value: str) -> int | None:
+    """Return the master index for a shared extra string, or None."""
+    ids = _EXTRA_STRING_IDS.get(key)
+    return ids.get(value) if ids is not None else None
+
+
+def expand_extra_string_refs(record: dict) -> dict:
+    """Expand shared extra string indexes in a raw catalog record.
+
+    Records whose extra holds only strings for the profiled keys are
+    returned unchanged; a record carrying at least one integer
+    reference is shallow-copied with the strings restored (the extra
+    mapping is copied too).
+    """
+    extra = record.get("extra")
+    if not isinstance(extra, dict):
+        return record
+    if not any(type(extra.get(key)) is int for key in EXTRA_STRING_FIELDS):
+        return record
+    expanded = dict(record)
+    expanded_extra = dict(extra)
+    for key in EXTRA_STRING_FIELDS:
+        value = expanded_extra.get(key)
+        table = EXTRA_STRING_PROFILES[key]
+        if type(value) is int and 0 <= value < len(table):
+            expanded_extra[key] = table[value]
+    expanded["extra"] = expanded_extra
+    return expanded
