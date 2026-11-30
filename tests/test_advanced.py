@@ -439,6 +439,54 @@ def test_expand_tool_search_only_fills_missing():
     assert expand_tool_search(unsupported) is unsupported
 
 
+def test_expand_endpoints_expands_refs_and_keeps_dicts():
+    from llmcapa._masters import ENDPOINTS, endpoint_ref, expand_endpoints
+
+    custom = {"base_url": "https://example.invalid/v1", "protocol": "custom"}
+    cap = Capability.from_dict(
+        {
+            "provider": "openai",
+            "model_id": "example",
+            "extra": {"endpoints": [endpoint_ref(ENDPOINTS[0]), custom]},
+        }
+    )
+    expanded = expand_endpoints(cap)
+    assert expanded.extra["endpoints"][0] == ENDPOINTS[0]
+    assert expanded.extra["endpoints"][0] is not ENDPOINTS[0]
+    assert expanded.extra["endpoints"][1] is custom
+
+    plain = Capability.from_dict({"provider": "openai", "model_id": "plain"})
+    assert expand_endpoints(plain) is plain
+
+
+def test_catalog_endpoint_refs_are_valid_and_expand_via_public_api():
+    import json
+    from importlib import resources
+
+    from llmcapa._masters import ENDPOINTS
+
+    for entry in resources.files("llmcapa.data").iterdir():
+        if not entry.name.endswith(".json"):
+            continue
+        payload = json.loads(entry.read_bytes().decode("utf-8"))
+        lists = []
+        if isinstance(payload, dict) and "models" in payload:
+            lists = [
+                (model.get("extra") or {}).get("endpoints")
+                for model in payload["models"]
+            ]
+        elif isinstance(payload, dict) and isinstance(
+            payload.get("extra_defaults"), dict
+        ):
+            lists = [payload["extra_defaults"].get("endpoints")]
+        for endpoints in lists:
+            for item in endpoints or []:
+                assert not isinstance(item, int) or 0 <= item < len(ENDPOINTS)
+
+    cap = llmcapa.get("gpt-4o")
+    assert cap.extra["endpoints"][0]["base_url"] == "https://api.openai.com/v1"
+
+
 def test_azure_foundry_selects_supported_tasks_and_modalities():
     scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
     sys.path.insert(0, scripts_path)

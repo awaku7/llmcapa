@@ -429,6 +429,33 @@ def test_vertex_gemini38_flash_matches_official_modality_and_thinking_specs():
     assert saved["thinking_level_values"] == ["low", "medium", "high"]
 
 
+def test_google_normalize_native_endpoint_handles_master_refs():
+    updater = _load("update_google")
+    from llmcapa._masters import ENDPOINTS, endpoint_ref
+
+    pending = next(
+        ep
+        for ep in ENDPOINTS
+        if "generativelanguage.googleapis.com" in str(ep.get("base_url") or "")
+        and ep.get("protocol") != "google-generative-language"
+    )
+    model = {"extra": {"endpoints": [endpoint_ref(pending)]}}
+    updater.normalize_native_endpoint(model)
+    (endpoint,) = model["extra"]["endpoints"]
+    assert endpoint["protocol"] == "google-generative-language"
+    assert endpoint["auth"] == "api-key"
+
+    settled = next(
+        ep
+        for ep in ENDPOINTS
+        if "generativelanguage.googleapis.com" in str(ep.get("base_url") or "")
+        and ep.get("protocol") == "google-generative-language"
+    )
+    model = {"extra": {"endpoints": [endpoint_ref(settled)]}}
+    updater.normalize_native_endpoint(model)
+    assert model["extra"]["endpoints"] == [endpoint_ref(settled)]
+
+
 def test_google_gemini4_modalities_match_official_model_pages():
     updater = _load("update_google")
     expected_levels = {

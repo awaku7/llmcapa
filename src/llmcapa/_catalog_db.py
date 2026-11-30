@@ -12,7 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
-from ._masters import tool_search_profile
+from ._masters import endpoint_ref, tool_search_profile
 from .models import Capability
 from .registry import Registry
 
@@ -140,11 +140,21 @@ def _stored_record(capability: Capability) -> dict:
     data: it is dropped from the stored record so that editing the
     master reaches SQLite readers too (they re-attach it on load).
     An explicit profile that differs from the master is kept.
+    Endpoint descriptors registered in the master are stored as master
+    indexes for the same reason; unregistered descriptors stay expanded.
     """
     record = capability.to_dict()
     profile = tool_search_profile(capability.provider)
     if profile is not None and record.get("tool_search") == profile.to_dict():
         del record["tool_search"]
+    extra = record.get("extra")
+    if isinstance(extra, dict) and isinstance(extra.get("endpoints"), list):
+        converted = []
+        for entry in extra["endpoints"]:
+            ref = endpoint_ref(entry) if isinstance(entry, dict) else None
+            converted.append(ref if ref is not None else entry)
+        if converted != extra["endpoints"]:
+            record["extra"] = {**extra, "endpoints": converted}
     return record
 
 

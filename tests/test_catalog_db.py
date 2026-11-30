@@ -195,3 +195,16 @@ def test_stored_record_keeps_explicit_tool_search_profile():
     )
     record = _catalog_db._stored_record(cap)
     assert record["tool_search"] == explicit.to_dict()
+
+
+def test_stored_record_converts_master_endpoints_to_refs():
+    from llmcapa._masters import ENDPOINTS, endpoint_ref
+
+    custom = {"base_url": "https://example.invalid/v1"}
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        extra={"endpoints": [dict(ENDPOINTS[0]), custom]},
+    )
+    record = _catalog_db._stored_record(cap)
+    assert record["extra"]["endpoints"] == [endpoint_ref(ENDPOINTS[0]), custom]

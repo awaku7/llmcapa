@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 from ._catalog_format import dump_catalog
 from ._catalog_index import CatalogIndex, CatalogMapping, parse_numeric_name
-from ._masters import expand_tool_search
+from ._masters import expand_endpoints, expand_tool_search
 from ._temporary_cache import DAY, cleanup_temporary_caches, write_temporary_cache
 from .hf_overlay import expand_hf_overlay, is_hf_overlay
 from .models import Capability
@@ -173,7 +173,7 @@ class Registry:
         """Separate overlapping DeepSeek IDs without relocating other vendors."""
         if catalog_name == "azure_foundry.json" and cap.provider == "deepseek":
             cap = replace(cap, provider="azure-foundry")
-        return expand_tool_search(cls._canonical_capability(cap))
+        return expand_endpoints(expand_tool_search(cls._canonical_capability(cap)))
 
     def _matching_providers(self, provider: str) -> set:
         """Return provider aliases, with Azure Foundry as the canonical name."""
