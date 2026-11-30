@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from threading import RLock
 
-from ._masters import expand_endpoints, expand_tool_search
+from ._masters import expand_endpoints, expand_profile_refs, expand_tool_search
 from .models import Capability, RegionCapability
 
 _READ_ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, zlib.error)
@@ -433,7 +433,9 @@ class CatalogIndex:
         if not isinstance(record, dict):
             raise TypeError("Invalid capability record")
         try:
-            cap = expand_endpoints(expand_tool_search(Capability.from_dict(record)))
+            cap = expand_endpoints(
+                expand_tool_search(Capability.from_dict(expand_profile_refs(record)))
+            )
         except AttributeError as exc:
             raise ValueError("Invalid nested capability record") from exc
         self._objects[record_id] = cap

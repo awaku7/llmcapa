@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
 
+def _expanded_models(path):
+    """Load catalog rows with master capability profiles expanded."""
+    from llmcapa._masters import expand_profile_refs
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return [expand_profile_refs(row) for row in payload["models"]]
+
+
 def _load(name: str):
     path = SCRIPTS / f"_{name}.py"
     spec = importlib.util.spec_from_file_location(f"test_{name}", path)
@@ -337,7 +345,7 @@ def test_vertex_sdk_discovery_includes_documented_gemini4_variants(monkeypatch):
 
 def test_vertex_ai_catalog_contains_all_documented_gemini4_variants():
     path = ROOT / "src" / "llmcapa" / "data" / "vertex-ai.json"
-    rows = json.loads(path.read_text(encoding="utf-8"))["models"]
+    rows = _expanded_models(path)
     model_ids = {row.get("model_id") for row in rows}
     assert {
         "gemini-4-argon",
@@ -367,10 +375,7 @@ def test_vertex_ai_catalog_contains_all_documented_gemini4_variants():
 def test_vertex_ai_catalog_covers_official_gemini_model_pages():
     updater = _load("update_vertex_ai")
     path = ROOT / "src" / "llmcapa" / "data" / "vertex-ai.json"
-    rows = {
-        row["model_id"]: row
-        for row in json.loads(path.read_text(encoding="utf-8"))["models"]
-    }
+    rows = {row["model_id"]: row for row in _expanded_models(path)}
     specs = updater.VERTEX_GEMINI_MODEL_PAGE_SPECS
 
     assert set(specs) <= rows.keys()
@@ -411,10 +416,7 @@ def test_vertex_gemini38_flash_matches_official_modality_and_thinking_specs():
     assert row["thinking_level_values"] == ["low", "medium", "high"]
 
     path = ROOT / "src" / "llmcapa" / "data" / "vertex-ai.json"
-    catalog = {
-        item["model_id"]: item
-        for item in json.loads(path.read_text(encoding="utf-8"))["models"]
-    }
+    catalog = {item["model_id"]: item for item in _expanded_models(path)}
     saved = catalog[model_id]
     assert set(saved["input_modalities"]) == {
         "text",
@@ -465,10 +467,7 @@ def test_google_gemini4_modalities_match_official_model_pages():
         "gemini-4-neon": ["low", "medium", "high", "xhigh"],
     }
     path = ROOT / "src" / "llmcapa" / "data" / "google.json"
-    rows = {
-        row["model_id"]: row
-        for row in json.loads(path.read_text(encoding="utf-8"))["models"]
-    }
+    rows = {row["model_id"]: row for row in _expanded_models(path)}
 
     for model_id, thinking_levels in expected_levels.items():
         template = updater.template_for(model_id)
@@ -493,10 +492,7 @@ def test_google_gemini4_modalities_match_official_model_pages():
 def test_google_audio_models_use_documented_modalities_and_token_limits():
     updater = _load("update_google")
     path = ROOT / "src" / "llmcapa" / "data" / "google.json"
-    rows = {
-        row["model_id"]: row
-        for row in json.loads(path.read_text(encoding="utf-8"))["models"]
-    }
+    rows = {row["model_id"]: row for row in _expanded_models(path)}
 
     for model_id in (
         "gemini-3.5-transcribe",
@@ -531,10 +527,7 @@ def test_google_gemini38_live_documents_video_frame_input_only():
     updater = _load("update_google")
     model_id = "gemini-3.8-live"
     catalog_path = ROOT / "src" / "llmcapa" / "data" / "google.json"
-    catalog = {
-        model["model_id"]: model
-        for model in json.loads(catalog_path.read_text(encoding="utf-8"))["models"]
-    }
+    catalog = {model["model_id"]: model for model in _expanded_models(catalog_path)}
     row = json.loads(json.dumps(catalog[model_id]))
     updater.apply_google_gemini_live_video_metadata(row)
 
@@ -696,11 +689,7 @@ def test_deepseek_tool_search_is_model_and_api_specific(monkeypatch, tmp_path):
 def test_google_model_limits_and_audio_modalities_follow_model_pages():
     rows = {
         model["model_id"]: model
-        for model in json.loads(
-            (ROOT / "src" / "llmcapa" / "data" / "google.json").read_text(
-                encoding="utf-8"
-            )
-        )["models"]
+        for model in _expanded_models(ROOT / "src" / "llmcapa" / "data" / "google.json")
     }
     assert rows["gemini-2.5-computer-use-preview-10-2025"]["context_window"] == 128_000
     assert rows["gemini-2.5-flash-image"]["context_window"] == 65_536

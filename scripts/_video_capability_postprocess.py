@@ -23,6 +23,11 @@ try:
 except ImportError:  # package-style test imports
     from scripts._hf_catalog_io import load_catalog, serialize_catalog
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 DEFAULT_DATA = Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data"
 
 VIDEO_INPUT_FORMATS = ["mp4", "mov", "webm", "mkv", "avi"]
@@ -105,7 +110,10 @@ def apply(data_dir: Path = DEFAULT_DATA) -> dict[str, int]:
             override = VIDEO_OVERRIDES.get((provider, model_id), {})
             if not base and not override:
                 continue
-            old = dict(record.get("video") or {})
+            stored = record.get("video")
+            if type(stored) is int:
+                stored = resolve_profile_ref("video", stored)
+            old = dict(stored or {})
             merged = {**old, **base, **override}
             merged["extra"] = {
                 **(old.get("extra") or {}),

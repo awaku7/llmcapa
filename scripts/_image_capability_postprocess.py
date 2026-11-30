@@ -35,6 +35,11 @@ try:
 except ImportError:  # package-style test imports
     from scripts._endpoint_refs import resolve_endpoint_ref
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 DEFAULT_DATA = ROOT / "src" / "llmcapa" / "data"
 
 # Model-family markers for records whose image output is an image-generation
@@ -314,7 +319,10 @@ def apply(
             analysis_capability = known_analysis_capability(record)
             if capability is None and analysis_capability is None and not override:
                 continue
-            merged = dict(record.get("image") or {})
+            stored_image = record.get("image")
+            if type(stored_image) is int:
+                stored_image = resolve_profile_ref("image", stored_image)
+            merged = dict(stored_image or {})
             merged.update(capability or {})
             merged.update(analysis_capability or {})
             merged.update(override)
@@ -330,7 +338,7 @@ def apply(
                 merged.setdefault(
                     "checked_at", datetime.now(timezone.utc).date().isoformat()
                 )
-            if merged == record.get("image"):
+            if merged == stored_image:
                 continue
             record["image"] = merged
             changed[str(record.get("provider", path.stem))] += 1

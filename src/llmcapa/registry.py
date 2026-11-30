@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 from ._catalog_format import dump_catalog
 from ._catalog_index import CatalogIndex, CatalogMapping, parse_numeric_name
-from ._masters import expand_endpoints, expand_tool_search
+from ._masters import expand_endpoints, expand_profile_refs, expand_tool_search
 from ._temporary_cache import DAY, cleanup_temporary_caches, write_temporary_cache
 from .hf_overlay import expand_hf_overlay, is_hf_overlay
 from .models import Capability
@@ -320,7 +320,9 @@ class Registry:
             records = payload
         count = 0
         for record in records:
-            cap = self._catalog_capability(Capability.from_dict(record), catalog_name)
+            cap = self._catalog_capability(
+                Capability.from_dict(expand_profile_refs(record)), catalog_name
+            )
             if catalog_name:
                 provider = self._canonical_provider(cap.provider)
                 self._catalog_files_by_provider.setdefault(provider, set()).add(
@@ -1181,7 +1183,7 @@ class Registry:
                             f"catalog {filename} contains a non-object record"
                         )
                     cap = self._catalog_capability(
-                        Capability.from_dict(record), filename
+                        Capability.from_dict(expand_profile_refs(record)), filename
                     )
                     if self._normalize_provider(cap.provider) in target_providers:
                         capabilities.append(cap)

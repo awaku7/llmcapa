@@ -12,7 +12,12 @@ from importlib import resources
 from pathlib import Path
 
 from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
-from ._masters import endpoint_ref, tool_search_profile
+from ._masters import (
+    PROFILE_FIELDS,
+    endpoint_ref,
+    serialized_profile_ref,
+    tool_search_profile,
+)
 from .models import Capability
 from .registry import Registry
 
@@ -142,6 +147,9 @@ def _stored_record(capability: Capability) -> dict:
     An explicit profile that differs from the master is kept.
     Endpoint descriptors registered in the master are stored as master
     indexes for the same reason; unregistered descriptors stay expanded.
+    Capability sub-objects (image, audio, video, document, embedding,
+    rerank) that match a master profile are stored as profile indexes;
+    sub-objects that differ from every profile stay expanded.
     """
     record = capability.to_dict()
     profile = tool_search_profile(capability.provider)
@@ -155,6 +163,12 @@ def _stored_record(capability: Capability) -> dict:
             converted.append(ref if ref is not None else entry)
         if converted != extra["endpoints"]:
             record["extra"] = {**extra, "endpoints": converted}
+    for field in PROFILE_FIELDS:
+        value = record.get(field)
+        if isinstance(value, dict):
+            ref = serialized_profile_ref(field, value)
+            if ref is not None:
+                record[field] = ref
     return record
 
 

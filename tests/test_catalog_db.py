@@ -208,3 +208,26 @@ def test_stored_record_converts_master_endpoints_to_refs():
     )
     record = _catalog_db._stored_record(cap)
     assert record["extra"]["endpoints"] == [endpoint_ref(ENDPOINTS[0]), custom]
+
+
+def test_stored_record_converts_master_profiles_to_refs():
+    from llmcapa._masters import DOCUMENT_PROFILES, profile_ref
+    from llmcapa.models import DocumentCapability
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        document=DocumentCapability.from_dict(dict(DOCUMENT_PROFILES[0])),
+    )
+    record = _catalog_db._stored_record(cap)
+    assert record["document"] == profile_ref("document", DOCUMENT_PROFILES[0])
+
+    custom = Capability(
+        provider="openai",
+        model_id="example",
+        document=DocumentCapability.from_dict(
+            {**DOCUMENT_PROFILES[0], "source_url": "https://example.invalid/doc"}
+        ),
+    )
+    record = _catalog_db._stored_record(custom)
+    assert isinstance(record["document"], dict)
