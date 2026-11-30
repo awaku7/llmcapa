@@ -1351,11 +1351,12 @@ class Capability:
     def from_dict(cls, data: dict[str, Any]) -> Capability:
         """Create a Capability from a dict, keeping unknown keys in `extra`."""
         # Catalog records may carry master profile indexes for the
-        # sub-object fields (see llmcapa._masters); expand them first.
+        # sub-object fields and Hugging Face tag indexes in extra
+        # (see llmcapa._masters); expand them first.
         # The import is lazy: _masters imports this module.
-        from ._masters import expand_profile_refs
+        from ._masters import expand_huggingface_tags, expand_profile_refs
 
-        data = expand_profile_refs(data)
+        data = expand_huggingface_tags(expand_profile_refs(data))
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         kwargs: dict[str, Any] = {}
         extra: dict[str, Any] = dict(data.get("extra") or {})

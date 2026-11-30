@@ -559,6 +559,53 @@ def test_expand_profile_refs_expands_refs_and_keeps_dicts():
     assert expand_profile_refs(plain) is plain
 
 
+def test_expand_huggingface_tags_expands_refs_and_keeps_strings():
+    from llmcapa._masters import (
+        HUGGINGFACE_TAGS,
+        expand_huggingface_tags,
+        huggingface_tag_ref,
+    )
+
+    ref = huggingface_tag_ref("license:apache-2.0")
+    assert ref is not None
+    assert HUGGINGFACE_TAGS[ref] == "license:apache-2.0"
+    record = {"extra": {"huggingface_tags": [ref, "unregistered-tag"]}}
+    expanded = expand_huggingface_tags(record)
+    assert expanded["extra"]["huggingface_tags"] == [
+        "license:apache-2.0",
+        "unregistered-tag",
+    ]
+    assert record["extra"]["huggingface_tags"][0] == ref
+    plain = {"extra": {"huggingface_tags": ["diffusion"]}}
+    assert expand_huggingface_tags(plain) is plain
+
+
+def test_catalog_huggingface_tag_refs_are_valid_and_expand_via_public_api():
+    import json
+
+    from llmcapa._masters import HUGGINGFACE_TAGS
+
+    data_dir = Path(llmcapa.__file__).resolve().parent / "data"
+    payload = json.loads((data_dir / "huggingface.json").read_text(encoding="utf-8"))
+    checked = 0
+    for record in payload["models"]:
+        tags = (record.get("extra") or {}).get("huggingface_tags")
+        if tags is None:
+            continue
+        checked += 1
+        assert all(
+            type(tag) is int and 0 <= tag < len(HUGGINGFACE_TAGS) for tag in tags
+        )
+    assert checked > 40000
+
+    capability = llmcapa.get(
+        "Diffuspace/Clover-35B-A3B-Preview", provider="huggingface"
+    )
+    tags = capability.extra["huggingface_tags"]
+    assert all(isinstance(tag, str) for tag in tags)
+    assert "diffusion" in tags
+
+
 def test_catalog_profile_refs_are_valid_and_expand_via_public_api():
     import json
     from importlib import resources
