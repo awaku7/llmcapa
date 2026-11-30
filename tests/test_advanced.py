@@ -580,6 +580,49 @@ def test_expand_huggingface_tags_expands_refs_and_keeps_strings():
     assert expand_huggingface_tags(plain) is plain
 
 
+def test_expand_extra_string_refs_expands_refs_and_keeps_strings():
+    from llmcapa._masters import (
+        EXTRA_STRING_PROFILES,
+        expand_extra_string_refs,
+        extra_string_ref,
+    )
+
+    source = EXTRA_STRING_PROFILES["structured_output_source"][0]
+    ref = extra_string_ref("structured_output_source", source)
+    assert ref == 0
+    record = {"extra": {"structured_output_source": ref, "other_key": 3}}
+    expanded = expand_extra_string_refs(record)
+    assert expanded["extra"]["structured_output_source"] == source
+    assert expanded["extra"]["other_key"] == 3
+    assert record["extra"]["structured_output_source"] == ref
+    plain = {"extra": {"structured_output_source": source}}
+    assert expand_extra_string_refs(plain) is plain
+
+
+def test_catalog_extra_string_refs_are_valid_and_expand_via_public_api():
+    import json
+
+    from llmcapa._masters import EXTRA_STRING_FIELDS, EXTRA_STRING_PROFILES
+
+    data_dir = Path(llmcapa.__file__).resolve().parent / "data"
+    checked = 0
+    for path in sorted(data_dir.glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for record in payload.get("models", []):
+            extra = record.get("extra") or {}
+            for key in EXTRA_STRING_FIELDS:
+                value = extra.get(key)
+                if type(value) is int:
+                    checked += 1
+                    assert 0 <= value < len(EXTRA_STRING_PROFILES[key])
+    assert checked > 4000
+
+    capability = llmcapa.get("alfred", provider="ollama")
+    assert isinstance(capability.extra["structured_output_source"], str)
+    assert capability.extra["structured_output_source"].startswith("https://")
+    assert capability.extra["structured_output_scope"].startswith("local Ollama API")
+
+
 def test_catalog_huggingface_tag_refs_are_valid_and_expand_via_public_api():
     import json
 

@@ -1354,9 +1354,15 @@ class Capability:
         # sub-object fields and Hugging Face tag indexes in extra
         # (see llmcapa._masters); expand them first.
         # The import is lazy: _masters imports this module.
-        from ._masters import expand_huggingface_tags, expand_profile_refs
+        from ._masters import (
+            expand_extra_string_refs,
+            expand_huggingface_tags,
+            expand_profile_refs,
+        )
 
-        data = expand_huggingface_tags(expand_profile_refs(data))
+        data = expand_extra_string_refs(
+            expand_huggingface_tags(expand_profile_refs(data))
+        )
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         kwargs: dict[str, Any] = {}
         extra: dict[str, Any] = dict(data.get("extra") or {})
