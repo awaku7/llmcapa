@@ -15,6 +15,7 @@ from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
 from ._masters import (
     PROFILE_FIELDS,
     endpoint_ref,
+    huggingface_tag_ref,
     serialized_profile_ref,
     tool_search_profile,
 )
@@ -150,6 +151,8 @@ def _stored_record(capability: Capability) -> dict:
     Capability sub-objects (image, audio, video, document, embedding,
     rerank) that match a master profile are stored as profile indexes;
     sub-objects that differ from every profile stay expanded.
+    Hugging Face tags registered in the master dictionary are stored
+    as tag indexes; unregistered tags stay as strings.
     """
     record = capability.to_dict()
     profile = tool_search_profile(capability.provider)
@@ -163,6 +166,13 @@ def _stored_record(capability: Capability) -> dict:
             converted.append(ref if ref is not None else entry)
         if converted != extra["endpoints"]:
             record["extra"] = {**extra, "endpoints": converted}
+    if isinstance(extra, dict) and isinstance(extra.get("huggingface_tags"), list):
+        converted = []
+        for tag in extra["huggingface_tags"]:
+            ref = huggingface_tag_ref(tag) if isinstance(tag, str) else None
+            converted.append(ref if ref is not None else tag)
+        if converted != extra["huggingface_tags"]:
+            record["extra"] = {**record["extra"], "huggingface_tags": converted}
     for field in PROFILE_FIELDS:
         value = record.get(field)
         if isinstance(value, dict):

@@ -231,3 +231,18 @@ def test_stored_record_converts_master_profiles_to_refs():
     )
     record = _catalog_db._stored_record(custom)
     assert isinstance(record["document"], dict)
+
+
+def test_stored_record_converts_huggingface_tags_to_refs():
+    from llmcapa._masters import huggingface_tag_ref
+
+    cap = Capability(
+        provider="huggingface",
+        model_id="example",
+        extra={"huggingface_tags": ["license:apache-2.0", "unregistered-tag"]},
+    )
+    record = _catalog_db._stored_record(cap)
+    assert record["extra"]["huggingface_tags"] == [
+        huggingface_tag_ref("license:apache-2.0"),
+        "unregistered-tag",
+    ]
