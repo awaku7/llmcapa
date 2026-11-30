@@ -250,6 +250,65 @@ def test_reasoning_mode_is_separate_from_reasoning_effort():
     assert unsupported.get_reasoning_mode_values() == []
 
 
+def test_openai_updater_merges_image_profile_ref(tmp_path, monkeypatch):
+    import json
+
+    scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
+    sys.path.insert(0, scripts_path)
+    try:
+        import _update_openai
+    finally:
+        sys.path.remove(scripts_path)
+
+    from llmcapa._masters import IMAGE_PROFILES
+
+    ref = 70  # the image profile index stored for gpt-image-1
+    profile = IMAGE_PROFILES[ref]
+    data_path = tmp_path / "openai.json"
+    data_path.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "model_id": "gpt-image-1",
+                        "provider": "openai",
+                        "image": ref,
+                        "extra": {},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    entry = {
+        "model_id": "gpt-image-1",
+        "provider": "openai",
+        "image": {
+            "generation": True,
+            "endpoints": {"image_api_generations": True},
+        },
+        "extra": {},
+    }
+    monkeypatch.setattr(_update_openai, "DATA", data_path)
+    monkeypatch.setattr(_update_openai, "detail", lambda _path: dict(entry))
+
+    def fake_fetch(url):
+        if url == _update_openai.MODELS_URL:
+            return "- [GPT Image 1](/api/docs/models/gpt-image-1.md)"
+        return "no tables here"
+
+    monkeypatch.setattr(_update_openai, "fetch", fake_fetch)
+
+    _update_openai.main()
+
+    updated = json.loads(data_path.read_text(encoding="utf-8"))
+    image = updated["models"][0]["image"]
+    assert isinstance(image, dict)
+    assert image["accepts_image_input"] == profile["accepts_image_input"]
+    assert image["source_url"] == profile["source_url"]
+    assert image["endpoints"] == {"image_api_generations": True}
+
+
 def test_openai_effort_parser_accepts_current_markdown_syntax(monkeypatch):
     scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
     sys.path.insert(0, scripts_path)
@@ -485,6 +544,45 @@ def test_catalog_endpoint_refs_are_valid_and_expand_via_public_api():
 
     cap = llmcapa.get("gpt-4o")
     assert cap.extra["endpoints"][0]["base_url"] == "https://api.openai.com/v1"
+
+
+def test_expand_profile_refs_expands_refs_and_keeps_dicts():
+    from llmcapa._masters import DOCUMENT_PROFILES, expand_profile_refs
+
+    record = {"model_id": "example", "document": 0, "image": {"generation": True}}
+    expanded = expand_profile_refs(record)
+    assert expanded["document"] == DOCUMENT_PROFILES[0]
+    assert expanded["document"] is not DOCUMENT_PROFILES[0]
+    assert expanded["image"] == {"generation": True}
+    assert record["document"] == 0  # the input record is not mutated
+    plain = {"model_id": "example", "document": {"accepts_file": True}}
+    assert expand_profile_refs(plain) is plain
+
+
+def test_catalog_profile_refs_are_valid_and_expand_via_public_api():
+    import json
+    from importlib import resources
+
+    from llmcapa._masters import CAPABILITY_PROFILES
+
+    checked = 0
+    for entry in resources.files("llmcapa.data").iterdir():
+        if not entry.name.endswith(".json"):
+            continue
+        payload = json.loads(entry.read_bytes().decode("utf-8"))
+        models = payload.get("models") if isinstance(payload, dict) else payload
+        for model in models or []:
+            for field, table in CAPABILITY_PROFILES.items():
+                value = model.get(field)
+                if type(value) is int:
+                    assert 0 <= value < len(table), (entry.name, field, value)
+                    checked += 1
+    assert checked > 2000
+
+    document = llmcapa.get("nova-2-lite-v1", provider="amazon").document
+    assert document is not None and document.accepts_file is True
+    embedding = llmcapa.get("text-embedding-3-large", provider="openai").embedding
+    assert embedding is not None and embedding.dimensions == 3072
 
 
 def test_azure_foundry_selects_supported_tasks_and_modalities():

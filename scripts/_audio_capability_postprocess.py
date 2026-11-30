@@ -25,6 +25,11 @@ try:
 except ImportError:  # package-style test imports
     from scripts._hf_catalog_io import load_catalog, serialize_catalog
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 DEFAULT_DATA = Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data"
 
 AUDIO_INPUT_FORMATS = [
@@ -118,7 +123,10 @@ def apply(data_dir: Path = DEFAULT_DATA) -> dict[str, int]:
             override = AUDIO_OVERRIDES.get((provider, model_id), {})
             if not base and not override:
                 continue
-            old = dict(record.get("audio") or {})
+            stored = record.get("audio")
+            if type(stored) is int:
+                stored = resolve_profile_ref("audio", stored)
+            old = dict(stored or {})
             merged = {**old, **base, **override}
             merged["extra"] = {
                 **(old.get("extra") or {}),

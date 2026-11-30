@@ -25,6 +25,35 @@ def test_mai_transcribe_streaming_catalog_is_realtime_documented() -> None:
     assert model.audio.endpoints.streaming is True
 
 
+def test_audio_postprocess_merges_master_profile_ref(tmp_path) -> None:
+    from llmcapa._masters import AUDIO_PROFILES
+
+    target = next(
+        index
+        for index, profile in enumerate(AUDIO_PROFILES)
+        if profile.get("transcription")
+    )
+    catalog = {
+        "models": [
+            {
+                "provider": "example",
+                "model_id": "ref-model",
+                "input_modalities": ["audio"],
+                "output_modalities": ["text"],
+                "audio": target,
+            }
+        ]
+    }
+    (tmp_path / "example.json").write_text(json.dumps(catalog), encoding="utf-8")
+
+    apply(tmp_path)
+
+    updated = json.loads((tmp_path / "example.json").read_text(encoding="utf-8"))
+    audio = updated["models"][0]["audio"]
+    assert isinstance(audio, dict)
+    assert audio["transcription"] is True
+
+
 def test_audio_postprocess_keeps_mai_realtime_override(tmp_path) -> None:
     catalog = {
         "models": [

@@ -159,6 +159,15 @@ def _authoritative_capability_fields(row: dict[str, Any]) -> set[str]:
     return {field for field in fields if isinstance(field, str)}
 
 
+def _capability_present(value: Any) -> bool:
+    """Whether a capability value counts as present.
+
+    Master profile references are integers, and reference 0 is valid but
+    falsy, so presence cannot be decided by truthiness alone.
+    """
+    return bool(value) or type(value) is int
+
+
 def preserve_known_capabilities(
     previous: dict[str, Any], updated: dict[str, Any], *, checked_at: str | None = None
 ) -> int:
@@ -192,8 +201,8 @@ def preserve_known_capabilities(
         for field in specialized:
             if (
                 field not in authoritative
-                and previous_row.get(field)
-                and not refreshed.get(field)
+                and _capability_present(previous_row.get(field))
+                and not _capability_present(refreshed.get(field))
             ):
                 refreshed[field] = copy.deepcopy(previous_row[field])
                 fallbacks.add(field)
@@ -349,8 +358,8 @@ def validate_refreshed_catalog(
         ):
             if (
                 key not in authoritative
-                and previous_row.get(key)
-                and not refreshed.get(key)
+                and _capability_present(previous_row.get(key))
+                and not _capability_present(refreshed.get(key))
             ):
                 raise ValueError(f"{model_id}: documented {key} was lost")
         for key in ("context_window", "max_output_tokens"):

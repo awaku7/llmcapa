@@ -18,6 +18,11 @@ try:
 except ImportError:  # package-style test imports
     from scripts._hf_catalog_io import load_catalog, serialize_catalog
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 DEFAULT_DATA = Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data"
 
 DOCUMENT_FORMATS = [
@@ -127,7 +132,10 @@ def apply(data_dir: Path = DEFAULT_DATA) -> dict[str, int]:
                 continue
             checked += 1
             for key, value in capabilities.items():
-                old = dict(record.get(key) or {})
+                stored = record.get(key)
+                if type(stored) is int:
+                    stored = resolve_profile_ref(key, stored)
+                old = dict(stored or {})
                 merged = {**old, **value}
                 merged["checked_at"] = datetime.now(timezone.utc).date().isoformat()
                 if merged != old:
@@ -149,7 +157,8 @@ def audit(data_dir: Path = DEFAULT_DATA) -> dict[str, int]:
         data = load_catalog(path)
         for record in data.get("models", []):
             for key in ("document", "embedding", "rerank", "spatial"):
-                if record.get(key):
+                value = record.get(key)
+                if value or type(value) is int:
                     counts[key] += 1
     return dict(sorted(counts.items()))
 

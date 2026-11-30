@@ -19,6 +19,11 @@ from _image_capability_postprocess import (
     parse_image_input_constraints,
 )
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "src" / "llmcapa" / "data" / "openai.json"
 # The /models/all page is the official complete catalog.  We use its
@@ -471,11 +476,14 @@ def main() -> None:
             # but it does not always repeat the full image capability matrix.
             # Keep previously documented nested image constraints instead of
             # replacing them with the parser's minimal capability record.
-            if old.get("image") and entry.get("image"):
-                merged["image"] = {**old["image"], **entry["image"]}
-                if old["image"].get("endpoints") and entry["image"].get("endpoints"):
+            old_image = old.get("image")
+            if type(old_image) is int:
+                old_image = resolve_profile_ref("image", old_image)
+            if old_image and entry.get("image"):
+                merged["image"] = {**old_image, **entry["image"]}
+                if old_image.get("endpoints") and entry["image"].get("endpoints"):
                     merged["image"]["endpoints"] = {
-                        **old["image"]["endpoints"],
+                        **old_image["endpoints"],
                         **entry["image"]["endpoints"],
                     }
             # Some official model pages omit the Reasoning.effort enum even
