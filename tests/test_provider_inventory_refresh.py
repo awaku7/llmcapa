@@ -133,17 +133,17 @@ def test_zai_model_parser_reads_chat_vision_audio_and_skips_generation_products(
 def test_particle_ai_parser_reads_its_official_inventory_and_peak_prices():
     updater = _load_provider_update("particle-ai")
     models_markdown = """## particle-1
-Public model ID: `particle-ai/particle-1`
-Context window: 1,048,576 tokens
-Output ceiling: 131,072
+| Public model ID | `particle-ai/particle-1` |
+| Context window | 1,048,576 tokens (prompt + completion combined) |
+| Output ceiling | Explicit output limits above 1,048,576 tokens are clamped to 1,048,576 |
 ## deepseek-v41-flash-1017
-Model ID: `deepseek-ai/deepseek-v41-flash-1017`
-Context window: 1,048,576 tokens
-Output ceiling: 131,072
+| Model ID | `deepseek-ai/deepseek-v41-flash-1017` |
+| Context window | 1,048,576 tokens (prompt + completion combined) |
+| Output ceiling | Explicit output limits above 1,048,576 tokens are clamped to 1,048,576 |
 ## glm-5.3-flash
-Model ID: `glm-5.3-flash`
-Context window: 1,048,576 tokens
-Output ceiling: 131,072
+| Model ID | `glm-5.3-flash` |
+| Context window | 1,048,576 tokens |
+| Output ceiling | Explicit output limits above 1,048,576 tokens are clamped to 1,048,576 |
 """
     pricing_markdown = r"""| Model | Input (uncached) | Cached input | Output |
 | - | - | - | - |
@@ -162,6 +162,8 @@ Output ceiling: 131,072
         "deepseek-ai/deepseek-v41-flash-1017",
         "glm-5.3-flash",
     }
+    assert by_id["particle-ai/particle-1"]["context_window"] == 1_048_576
+    assert by_id["particle-ai/particle-1"]["max_output_tokens"] == 1_048_576
     assert by_id["particle-ai/particle-1"]["pricing"] == {
         "input_per_1m": 0.25,
         "output_per_1m": 1.0,

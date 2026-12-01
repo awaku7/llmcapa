@@ -1,30 +1,22 @@
-"""Refresh the mdx.MaaS model catalog from its official public model sheet.
+"""Refresh the mdx.MaaS model catalog from its official public model page.
 
-The updater uses the published CSV export of the model list. Capability fields
-are populated only when the sheet or the official Chat Completions API docs
-provide evidence; unpublished context/output limits and prices remain unset.
+Capability fields are populated only when the model page or the official Chat
+Completions API docs provide evidence; unpublished limits and prices remain unset.
 """
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import re
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "src" / "llmcapa" / "data" / "mdx-maas.json"
-MODEL_LIST_SOURCE = (
-    "https://docs.google.com/spreadsheets/d/"
-    "18eMqI3kPDjVVBLRdyHSuinkJ-6ZVQ-Uh-8BWXHNBO0g/export?format=csv&gid=0"
-)
-MODEL_LIST_PAGE = (
-    "https://docs.google.com/spreadsheets/d/"
-    "18eMqI3kPDjVVBLRdyHSuinkJ-6ZVQ-Uh-8BWXHNBO0g/edit?gid=0#gid=0"
-)
+MODEL_LIST_SOURCE = "https://maas.mdx1.jp/models.html"
+MODEL_LIST_PAGE = MODEL_LIST_SOURCE
 SERVICE_SOURCE = "https://maas.mdx1.jp/"
 API_SOURCE = (
     "https://github.com/mdx-jp/mdx-maas-docs/blob/main/"
@@ -37,31 +29,115 @@ def _available(value: str) -> bool:
     return value.strip().lower() in {"〇", "○", "◯", "yes", "true", "available"}
 
 
+class _ModelListPageParser(HTMLParser):
+    """Extract the published availability table and each model description."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[list[list[str]]] = []
+        self.descriptions: dict[str, str] = {}
+        self._table: list[list[str]] | None = None
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+        self._heading: list[str] | None = None
+        self._current_model: str | None = None
+        self._description_parts: list[str] | None = None
+        self._capture_description = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self._table = []
+        elif tag == "tr" and self._table is not None:
+            self._row = []
+        elif tag in {"th", "td"} and self._row is not None:
+            self._cell = []
+        elif tag == "h3":
+            self._heading = []
+        elif (
+            tag == "p"
+            and self._current_model
+            and self._table is None
+            and self._current_model not in self.descriptions
+        ):
+            self._description_parts = []
+            self._capture_description = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"th", "td"} and self._cell is not None:
+            if self._row is not None:
+                self._row.append("".join(self._cell).strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if self._table is not None:
+                self._table.append(self._row)
+            self._row = None
+        elif tag == "table" and self._table is not None:
+            self.tables.append(self._table)
+            self._table = None
+        elif tag == "p" and self._capture_description:
+            assert self._description_parts is not None
+            assert self._current_model is not None
+            description = re.sub(
+                r"\s+", " ", " ".join(self._description_parts)
+            ).strip()
+            self.descriptions[self._current_model] = description
+            self._description_parts = None
+            self._capture_description = False
+        elif tag == "h3" and self._heading is not None:
+            model_id = "".join(self._heading).strip()
+            self._current_model = model_id or None
+            self._heading = None
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+        elif self._heading is not None:
+            self._heading.append(data)
+        elif self._capture_description and self._description_parts is not None:
+            self._description_parts.append(data)
+
+
+def _published_context_window(value: str) -> int:
+    """Read the deployed limit (the first number) from the official table."""
+    match = re.search(r"\d[\d,]*", value)
+    return int(match.group().replace(",", "")) if match else 0
+
+
 def _fetch_model_rows() -> list[dict[str, str]]:
     request = Request(
         MODEL_LIST_SOURCE,
         headers={"User-Agent": "llmcapa-mdx-maas-catalog-updater/1.0"},
     )
     with urlopen(request, timeout=60) as response:
-        text = response.read(2_000_000).decode("utf-8-sig")
+        text = response.read(2_000_000).decode("utf-8")
 
-    rows = list(csv.reader(io.StringIO(text)))
-    header_index = next((i for i, row in enumerate(rows) if "モデル名" in row), None)
-    if header_index is None:
-        raise ValueError("The official mdx.MaaS model sheet has no モデル名 header")
+    parser = _ModelListPageParser()
+    parser.feed(text)
+    required = {
+        "モデル名",
+        "即時応答 API",
+        "Batch API",
+        "埋め込み API",
+        "最大コンテキスト長（トークン）",
+        "起動待ち ※",
+    }
+    table = next(
+        (
+            candidate
+            for candidate in parser.tables
+            if candidate and required.issubset(set(candidate[0]))
+        ),
+        None,
+    )
+    if table is None:
+        raise ValueError("The official mdx.MaaS model page has no expected model table")
 
-    header = rows[header_index]
-    indexes = {name: header.index(name) for name in header if name}
-    required = {"モデル名", "説明", "即時応答API", "Batch API"}
-    missing = required - indexes.keys()
-    if missing:
-        raise ValueError(
-            f"The official model sheet is missing columns: {sorted(missing)}"
-        )
+    header = table[0]
+    indexes = {name: header.index(name) for name in required}
 
     result: list[dict[str, str]] = []
-    for row in rows[header_index + 1 :]:
-        if len(row) <= indexes["モデル名"]:
+    for row in table[1:]:
+        if len(row) <= max(indexes.values()):
             continue
         model_id = row[indexes["モデル名"]].strip()
         if not model_id:
@@ -69,25 +145,16 @@ def _fetch_model_rows() -> list[dict[str, str]]:
         result.append(
             {
                 "model_id": model_id,
-                "description": (
-                    row[indexes["説明"]].strip() if len(row) > indexes["説明"] else ""
+                "description": parser.descriptions.get(model_id, ""),
+                "immediate": row[indexes["即時応答 API"]].strip(),
+                "batch": row[indexes["Batch API"]].strip(),
+                "embedding": row[indexes["埋め込み API"]].strip(),
+                "context_window": str(
+                    _published_context_window(
+                        row[indexes["最大コンテキスト長（トークン）"]]
+                    )
                 ),
-                "immediate": (
-                    row[indexes["即時応答API"]].strip()
-                    if len(row) > indexes["即時応答API"]
-                    else ""
-                ),
-                "batch": (
-                    row[indexes["Batch API"]].strip()
-                    if len(row) > indexes["Batch API"]
-                    else ""
-                ),
-                "cold_start": (
-                    row[indexes["起動待ち時間あり※"]].strip()
-                    if "起動待ち時間あり※" in indexes
-                    and len(row) > indexes["起動待ち時間あり※"]
-                    else ""
-                ),
+                "cold_start": row[indexes["起動待ち ※"]].strip(),
             }
         )
     return result
@@ -113,10 +180,17 @@ def _record(row: dict[str, str], checked_at: str) -> dict[str, object]:
         marker in description_lower
         for marker in ("ツール呼び出し", "tool calling", "function calling")
     )
+    published_context_window = row.get("context_window", "")
     context_window = (
-        128000
-        if re.search(r"(?<![a-z0-9])128\s*k(?![a-z0-9])", description_lower)
-        else 0
+        int(published_context_window)
+        if isinstance(published_context_window, str)
+        and published_context_window.isdigit()
+        and int(published_context_window) > 0
+        else (
+            128000
+            if re.search(r"(?<![a-z0-9])128\s*k(?![a-z0-9])", description_lower)
+            else 0
+        )
     )
 
     api_availability: dict[str, object] = {

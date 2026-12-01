@@ -119,6 +119,49 @@ def parse_prices(markdown: str) -> dict[str, dict[str, float]]:
     return result
 
 
+def _model_doc_section(markdown: str, spec: dict[str, Any]) -> str:
+    """Return the official docs section for a model's pricing ID heading."""
+    heading = str(spec["pricing_id"])
+    headings = list(re.finditer(r"(?m)^##[ \t]+([^\r\n]+?)[ \t]*$", markdown))
+    for index, match in enumerate(headings):
+        if match.group(1).strip() != heading:
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        section = markdown[match.end() : end]
+        model_id = str(spec["model_id"])
+        if model_id not in section:
+            raise ValueError(f"Particle model docs are missing public ID {model_id}")
+        return section
+    raise ValueError(f"Particle model docs are missing section {heading}")
+
+
+def _published_token_limit(section: str, label: str, model_id: str) -> int:
+    """Read a token limit from either a Markdown table row or a label line."""
+    value = None
+    for line in section.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            cells = [cell.strip().strip("`") for cell in stripped.strip("|").split("|")]
+            if len(cells) >= 2 and cells[0].casefold() == label.casefold():
+                value = cells[1]
+                break
+        match = re.match(rf"{re.escape(label)}\s*:\s*(.+)$", stripped, re.IGNORECASE)
+        if match:
+            value = match.group(1)
+            break
+    if value is None:
+        raise ValueError(f"Particle docs do not publish {label} for {model_id}")
+    clamped = re.search(r"\bclamped to\s+([\d,]+)", value, re.IGNORECASE)
+    if clamped:
+        return int(clamped.group(1).replace(",", ""))
+    numbers = re.findall(r"\d[\d,]*", value)
+    if not numbers:
+        raise ValueError(f"Particle docs have an invalid {label} for {model_id}")
+    # Some docs describe a clamp threshold and its resulting ceiling; the last
+    # number is the published maximum. For a plain number this is the only one.
+    return int(numbers[-1].replace(",", ""))
+
+
 def parse_inventory(
     models_markdown: str,
     pricing_markdown: str,
@@ -126,19 +169,19 @@ def parse_inventory(
     checked_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Combine the official model catalog and billing table into records."""
-    required_ids = {str(spec["model_id"]) for spec in MODEL_SPECS}
-    if any(model_id not in models_markdown for model_id in required_ids):
-        raise ValueError(
-            "Particle model catalog is missing an expected public model ID"
-        )
-    if "1,048,576" not in models_markdown or "131,072" not in models_markdown:
-        raise ValueError("Particle model catalog no longer documents token limits")
     prices = parse_prices(pricing_markdown)
     checked_at = checked_at or datetime.now(timezone.utc).date().isoformat()
 
     records = []
     for spec in MODEL_SPECS:
         price = prices[str(spec["pricing_id"])]
+        section = _model_doc_section(models_markdown, spec)
+        context_window = _published_token_limit(
+            section, "Context window", str(spec["model_id"])
+        )
+        max_output_tokens = _published_token_limit(
+            section, "Output ceiling", str(spec["model_id"])
+        )
         off_peak_factor = float(spec["off_peak_factor"])
         model_id = str(spec["model_id"])
         records.append(
@@ -146,8 +189,8 @@ def parse_inventory(
                 "provider": "particle-ai",
                 "model_id": model_id,
                 "display_name": str(spec["display_name"]),
-                "context_window": 1_048_576,
-                "max_output_tokens": 131_072,
+                "context_window": context_window,
+                "max_output_tokens": max_output_tokens,
                 "input_modalities": ["text", "image"],
                 "output_modalities": ["text"],
                 "supports_function_calling": True,

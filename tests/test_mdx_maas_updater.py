@@ -11,13 +11,28 @@ _UPDATER = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_UPDATER)
 
 
-def test_fetch_model_rows_parses_official_sheet_csv(monkeypatch):
-    csv_bytes = (
-        ",,,,,\n"
-        ",モデル名,説明,即時応答API,Batch API,起動待ち時間あり※\n"
-        ",openai/gpt-oss-20b,reasoning model with max context 128k,〇,〇,\n"
-        ",Qwen/Qwen3.6-27B-FP8,video model,〇,〇,あり\n"
-    ).encode()
+def test_fetch_model_rows_parses_official_models_page_html(monkeypatch):
+    page = """<!doctype html>
+<table>
+<thead><tr>
+<th>モデル名</th><th>即時応答 API</th><th>Batch API</th>
+<th>埋め込み API</th><th>最大コンテキスト長（トークン）</th><th>起動待ち ※</th>
+</tr></thead>
+<tbody>
+<tr><td><code>openai/gpt-oss-20b</code></td><td>〇</td><td>〇</td>
+<td>-</td><td>131072</td><td>あり</td></tr>
+<tr><td><code>Qwen/Qwen3.6-27B-FP8</code></td><td>〇</td><td>〇</td>
+<td>-</td><td>29792（モデル本来は262144）</td><td>あり</td></tr>
+<tr><td><code>google/embeddinggemma-2</code></td><td>-</td><td>-</td>
+<td>〇</td><td>8192</td><td>あり</td></tr>
+</tbody></table>
+<h2>モデルの説明</h2>
+<h3>openai/gpt-oss-20b</h3>
+<p>Reasoning model with image input and tool calling.</p>
+<p>Maximum context window: 128k.</p>
+<h3>Qwen/Qwen3.6-27B-FP8</h3>
+<p>Video model with Thinking mode.</p>
+</html>"""
 
     class FakeResponse(BytesIO):
         def __enter__(self):
@@ -27,15 +42,22 @@ def test_fetch_model_rows_parses_official_sheet_csv(monkeypatch):
             self.close()
 
     monkeypatch.setattr(
-        _UPDATER, "urlopen", lambda request, timeout: FakeResponse(csv_bytes)
+        _UPDATER, "urlopen", lambda request, timeout: FakeResponse(page.encode())
     )
 
     rows = _UPDATER._fetch_model_rows()
     assert [row["model_id"] for row in rows] == [
         "openai/gpt-oss-20b",
         "Qwen/Qwen3.6-27B-FP8",
+        "google/embeddinggemma-2",
     ]
     assert rows[1]["cold_start"] == "あり"
+    assert rows[0]["context_window"] == "131072"
+    assert rows[1]["context_window"] == "29792"
+    assert "image input and tool calling" in rows[0]["description"]
+    assert rows[2]["embedding"] == "〇"
+    record = _UPDATER._record(rows[1], "2026-12-01")
+    assert record["context_window"] == 29792
 
 
 def test_record_uses_published_mdx_maas_capabilities():

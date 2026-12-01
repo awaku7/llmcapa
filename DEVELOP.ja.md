@@ -161,7 +161,7 @@ python scripts/_update_all_providers.py --provider openai
 
 ### mdx.MaaS
 
-`src/llmcapa/data/mdx-maas.json` は、mdx.MaaS の公式モデル一覧に掲載された即時応答APIモデルのスナップショットです。次のスクリプトで公式の公開スプレッドシートから更新できます。
+`src/llmcapa/data/mdx-maas.json` は、mdx.MaaS の公式モデル一覧に掲載された即時応答APIモデルのスナップショットです。次のスクリプトで公式モデル一覧ページから更新できます。
 
 ```bash
 python scripts/_update_mdx_maas.py
