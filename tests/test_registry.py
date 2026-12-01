@@ -194,7 +194,7 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
     assert particle is not None
     assert particle.model_id == "particle-ai/particle-1"
     assert particle.context_window == 1_048_576
-    assert particle.max_output_tokens == 131_072
+    assert particle.max_output_tokens == 1_048_576
     assert particle.pricing["input_per_1m"] == 0.25
     assert particle.extra["cached_input_per_1m"] == 0.03
     assert llmcapa.get("particle-1", provider="particle").model_id == (
@@ -521,7 +521,7 @@ def test_cloudflare_workers_ai_catalog_and_aliases():
 
 def test_mdx_maas_catalog_and_provider_aliases():
     models = llmcapa.list_models(provider="mdx-maas")
-    # The official model sheet grows as new models are added.
+    # The official model page grows as new models are added.
     assert len(models) >= 7
     assert all(cap.provider == "mdx-maas" for cap in models)
     assert llmcapa.list_models(provider="mdx.MaaS") == models
@@ -532,7 +532,7 @@ def test_mdx_maas_catalog_and_provider_aliases():
     assert cap.supports_chat_completion
     assert cap.supports_reasoning
     assert not cap.supports_responses_api
-    assert cap.context_window == 0  # mdx.MaaS does not publish this model limit
+    assert cap.context_window == 65_536  # deployed limit from the official model page
     assert cap.extra["api_base_url"] == "https://api.maas.mdx1.jp/v1"
 
 

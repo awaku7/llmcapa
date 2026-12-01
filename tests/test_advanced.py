@@ -562,6 +562,7 @@ def test_expand_profile_refs_expands_refs_and_keeps_dicts():
 def test_expand_huggingface_tags_expands_refs_and_keeps_strings():
     from llmcapa._masters import (
         HUGGINGFACE_TAGS,
+        encode_huggingface_tags,
         expand_huggingface_tags,
         huggingface_tag_ref,
     )
@@ -578,6 +579,19 @@ def test_expand_huggingface_tags_expands_refs_and_keeps_strings():
     assert record["extra"]["huggingface_tags"][0] == ref
     plain = {"extra": {"huggingface_tags": ["diffusion"]}}
     assert expand_huggingface_tags(plain) is plain
+
+    encoded = encode_huggingface_tags(
+        {"extra": {"huggingface_tags": ["license:apache-2.0"]}}
+    )
+    assert encoded["extra"]["huggingface_tags"] == [ref]
+    assert expand_huggingface_tags(encoded)["extra"]["huggingface_tags"] == [
+        "license:apache-2.0"
+    ]
+
+    import pytest
+
+    with pytest.raises(ValueError, match="unregistered Hugging Face tag"):
+        encode_huggingface_tags({"extra": {"huggingface_tags": ["new-tag"]}})
 
 
 def test_expand_extra_string_refs_expands_refs_and_keeps_strings():
