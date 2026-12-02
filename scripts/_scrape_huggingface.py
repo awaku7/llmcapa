@@ -431,7 +431,6 @@ def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[di
     return merged
 
 
-
 def append_master_tags(new_tags: list[str], masters_path: Path) -> None:
     """Append tags to HUGGINGFACE_TAGS in llmcapa/_masters.py.
 
