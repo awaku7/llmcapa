@@ -217,6 +217,12 @@ def test_build_models_applies_roster_input_modalities() -> None:
     assert rows["music-cover"]["input_modalities"] == ["text", "audio"]
     assert rows["speech-2.6-hd"]["input_modalities"] == ["text"]
 
+    # The vision flag is synchronized with the input modalities, so
+    # supports('vision') agrees with supports('image_input').
+    assert rows["image-01-live"]["supports_vision"] is True
+    assert rows["music-cover"]["supports_vision"] is False
+    assert rows["speech-2.6-hd"]["supports_vision"] is False
+
     # An already catalogued record with text-only input is corrected
     # the same way on the next rebuild.
     existing = _update_minimax._base_record("image-01-live")
@@ -224,6 +230,7 @@ def test_build_models_applies_roster_input_modalities() -> None:
     existing["supports_chat_completion"] = False
     rebuilt = _update_minimax.build_models(roster=roster, existing=[existing])
     assert rebuilt[0]["input_modalities"] == ["text", "image"]
+    assert rebuilt[0]["supports_vision"] is True
 
 
 def test_build_models_prices_specialty_record_created_without_price() -> None:

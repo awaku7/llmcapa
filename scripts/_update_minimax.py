@@ -121,6 +121,13 @@ def _base_record(model_id: str) -> dict:
     }
 
 
+def _sync_supports_vision(row: dict) -> None:
+    """Vision follows the input modalities, as in _apply_text_spec."""
+    row["supports_vision"] = any(
+        modality in row.get("input_modalities", []) for modality in ("image", "video")
+    )
+
+
 def _apply_text_spec(row: dict, spec: dict) -> None:
     """Apply the doc-derived fields of one text model to its record."""
     if spec.get("context_window"):
@@ -140,9 +147,7 @@ def _apply_text_spec(row: dict, spec: dict) -> None:
     row["supports_anthropic_api"] = True
     row["supports_chat_completion"] = True
     row["supports_streaming"] = True
-    row["supports_vision"] = any(
-        modality in row["input_modalities"] for modality in ("image", "video")
-    )
+    _sync_supports_vision(row)
 
 
 # Price extra key for a specialty record, inferred from its stored API
@@ -190,6 +195,7 @@ def _specialty_record(
     row = _base_record(model_id)
     if input_modalities:
         row["input_modalities"] = list(input_modalities)
+    _sync_supports_vision(row)
     row["output_modalities"] = list(shape["output_modalities"])
     row["supports_chat_completion"] = False
     extra = {"source": SOURCE_PRICING, **shape["extra"]}
@@ -248,6 +254,7 @@ def build_models(
             )
         elif input_modalities:
             rows[model_id]["input_modalities"] = list(input_modalities)
+            _sync_supports_vision(rows[model_id])
 
     # Live prices: text prices replace the pricing block; specialty
     # prices refresh the matching extra field of an existing record.
