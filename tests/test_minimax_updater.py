@@ -72,6 +72,19 @@ ROSTER_MD = """
 > [accordion] Legacy Models
 >
 > | [speech-02-hd](https://platform.minimax.io/docs/api-reference/speech-t2a-http.md) | Stronger replication |
+
+### Image
+
+| **Models** | **Description** |
+| :- | :- |
+| [image-01-live](https://platform.minimax.io/docs/api-reference/image-generation-i2i.md) | • Image-to-Image |
+
+### Music
+
+| **Models** | **Description** |
+| :- | :- |
+| [music-cover](https://platform.minimax.io/docs/api-reference/music-generation) | • Generate cover versions from reference audio |
+| [music-2.0](https://platform.minimax.io/docs/api-reference/music-generation) | • Text to Music |
 """
 
 PRICING_MD = """
@@ -113,9 +126,18 @@ def test_parse_minimax_text_specs() -> None:
 def test_parse_minimax_roster() -> None:
     roster = _scrape_minimax.parse_minimax_roster(ROSTER_MD)
     assert roster == {
-        "speech-2.8-hd": "audio",
-        "speech-2.6-hd": "audio",
-        "speech-02-hd": "audio",
+        "speech-2.8-hd": {"category": "audio", "input_modalities": ["text"]},
+        "speech-2.6-hd": {"category": "audio", "input_modalities": ["text"]},
+        "speech-02-hd": {"category": "audio", "input_modalities": ["text"]},
+        "image-01-live": {
+            "category": "image",
+            "input_modalities": ["text", "image"],
+        },
+        "music-cover": {
+            "category": "music",
+            "input_modalities": ["text", "audio"],
+        },
+        "music-2.0": {"category": "music", "input_modalities": ["text"]},
     }
 
 
@@ -180,6 +202,28 @@ def test_build_models_derives_and_preserves() -> None:
     assert rows["speech-2.8-hd"]["extra"]["price_per_1m_chars"] == 100.0
     assert rows["speech-2.6-hd"]["output_modalities"] == ["audio"]
     assert rows["speech-2.6-hd"]["supports_chat_completion"] is False
+
+
+def test_build_models_applies_roster_input_modalities() -> None:
+    roster = _scrape_minimax.parse_minimax_roster(ROSTER_MD)
+
+    # New roster records carry the derived input modalities, so
+    # supports('image_input') / supports('audio_input') match the docs.
+    rows = {
+        row["model_id"]: row
+        for row in _update_minimax.build_models(roster=roster, existing=[])
+    }
+    assert rows["image-01-live"]["input_modalities"] == ["text", "image"]
+    assert rows["music-cover"]["input_modalities"] == ["text", "audio"]
+    assert rows["speech-2.6-hd"]["input_modalities"] == ["text"]
+
+    # An already catalogued record with text-only input is corrected
+    # the same way on the next rebuild.
+    existing = _update_minimax._base_record("image-01-live")
+    existing["output_modalities"] = ["image"]
+    existing["supports_chat_completion"] = False
+    rebuilt = _update_minimax.build_models(roster=roster, existing=[existing])
+    assert rebuilt[0]["input_modalities"] == ["text", "image"]
 
 
 def test_build_models_prices_specialty_record_created_without_price() -> None:

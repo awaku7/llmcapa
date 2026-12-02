@@ -180,9 +180,16 @@ def _apply_specialty_price(row: dict, live: dict) -> None:
             extra[price_key] = live["specialty_price"]
 
 
-def _specialty_record(model_id: str, category: str, live: dict | None) -> dict:
+def _specialty_record(
+    model_id: str,
+    category: str,
+    live: dict | None,
+    input_modalities: list[str] | None = None,
+) -> dict:
     shape = _SPECIALTY_SHAPES[category]
     row = _base_record(model_id)
+    if input_modalities:
+        row["input_modalities"] = list(input_modalities)
     row["output_modalities"] = list(shape["output_modalities"])
     row["supports_chat_completion"] = False
     extra = {"source": SOURCE_PRICING, **shape["extra"]}
@@ -225,10 +232,22 @@ def build_models(
             rows[model_id] = row
         _apply_text_spec(row, spec)
 
-    # Specialty models listed in the overview but not yet catalogued.
-    for model_id, category in roster.items():
+    # Specialty models listed in the overview. New ones get a first
+    # record; ones already catalogued get the doc-derived input
+    # modalities applied, like the text specs above.
+    for model_id, entry in roster.items():
+        if isinstance(entry, dict):
+            category = entry.get("category")
+            input_modalities = entry.get("input_modalities")
+        else:  # Plain category string, as older callers pass.
+            category = entry
+            input_modalities = None
         if model_id not in rows:
-            rows[model_id] = _specialty_record(model_id, category, prices.get(model_id))
+            rows[model_id] = _specialty_record(
+                model_id, category, prices.get(model_id), input_modalities
+            )
+        elif input_modalities:
+            rows[model_id]["input_modalities"] = list(input_modalities)
 
     # Live prices: text prices replace the pricing block; specialty
     # prices refresh the matching extra field of an existing record.

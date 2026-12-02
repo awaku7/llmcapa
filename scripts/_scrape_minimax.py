@@ -303,13 +303,31 @@ def fetch_minimax_specs() -> dict[str, dict]:
     return specs
 
 
-def parse_minimax_roster(markdown: str) -> dict[str, str]:
-    """Model id -> category for the audio / image / music overview sections.
+def _roster_input_modalities(row_text: str) -> list[str]:
+    """Input modalities stated in one overview row's description.
 
-    Only those sections use bare api ids as link text; the language and
-    video sections use display names, so they are not roster sources.
+    Every roster model takes a text prompt; the overview adds a
+    non-text input only where it says so: image-to-image models take
+    an image, and cover generation takes a reference audio.
     """
-    result: dict[str, str] = {}
+    lowered = row_text.lower()
+    modalities = ["text"]
+    if "image-to-image" in lowered or "image to image" in lowered:
+        modalities.append("image")
+    if "reference audio" in lowered:
+        modalities.append("audio")
+    return modalities
+
+
+def parse_minimax_roster(markdown: str) -> dict[str, dict]:
+    """Model id -> roster entry for the audio / image / music sections.
+
+    Each entry carries the section category and the input modalities
+    derived from the row's description. Only those sections use bare
+    api ids as link text; the language and video sections use display
+    names, so they are not roster sources.
+    """
+    result: dict[str, dict] = {}
     category = None
     for raw in markdown.splitlines():
         line = raw.strip()
@@ -321,11 +339,14 @@ def parse_minimax_roster(markdown: str) -> dict[str, str]:
         first_cell = line.lstrip(">").strip().strip("|").split("|")[0]
         match = _ROSTER_LINK.search(first_cell)
         if match and _ROSTER_ID.match(match.group(1).strip()):
-            result[match.group(1).strip()] = category
+            result[match.group(1).strip()] = {
+                "category": category,
+                "input_modalities": _roster_input_modalities(line),
+            }
     return result
 
 
-def fetch_minimax_roster() -> dict[str, str]:
+def fetch_minimax_roster() -> dict[str, dict]:
     """Return the audio / image / music model ids listed in the overview."""
     return parse_minimax_roster(_fetch(MODELS_URL))
 
