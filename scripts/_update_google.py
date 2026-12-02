@@ -1034,7 +1034,10 @@ def discover_audio_specs(
     Candidates are picked from each record's documented modalities; every
     candidate is then verified against its own detail page. A "-live"
     variant shares its base model's page (the base page documents it) and
-    is always streaming and realtime.
+    is always streaming and realtime, so it is always a candidate: a newly
+    inserted record still carries the template's text-only modalities and
+    its own page cannot supply metadata, so filtering on the record's
+    modalities first would skip the base-page fallback below.
     """
     fetch_page = fetcher or fetch
     specs: dict[str, dict[str, Any]] = {}
@@ -1051,6 +1054,7 @@ def discover_audio_specs(
                 and "image" not in inputs
                 and "file" not in inputs
             )
+            or model_id.endswith("-live")
         )
         if not candidate:
             continue

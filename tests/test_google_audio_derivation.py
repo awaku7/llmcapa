@@ -230,6 +230,33 @@ def test_discover_audio_specs_with_live_alias():
     assert f"{MODELS}/gemini-2.5-flash" not in calls
 
 
+def test_discover_audio_specs_live_alias_from_new_record():
+    # A record inserted from pricing starts with the template's text-only
+    # modalities; the live alias must still resolve via its base page.
+    pages = {f"{MODELS}/gemini-3.5-transcribe": _wrap(TRANSCRIBE_PAGE)}
+
+    def fetcher(url: str) -> str:
+        if url in pages:
+            return pages[url]
+        raise OSError("not found")
+
+    models = [
+        {
+            "model_id": "gemini-3.5-transcribe-live",
+            "input_modalities": ["text"],
+            "output_modalities": ["text"],
+        },
+    ]
+    specs = updater.discover_audio_specs(models, fetcher=fetcher)
+    assert set(specs) == {"gemini-3.5-transcribe-live"}
+    live = specs["gemini-3.5-transcribe-live"]
+    assert live["input_modalities"] == ["audio"]
+    assert live["output_modalities"] == ["text"]
+    assert live["supports_streaming"] is True
+    assert live["supports_realtime"] is True
+    assert live["source"] == f"{MODELS}/gemini-3.5-transcribe"
+
+
 def test_parse_supported_video_mime_types():
     markdown = (
         '## Supported video formats {% id="supported-formats" %}\n\n'
