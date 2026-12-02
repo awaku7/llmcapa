@@ -145,6 +145,17 @@ def _apply_text_spec(row: dict, spec: dict) -> None:
     )
 
 
+# Price extra key for a specialty record, inferred from its stored API
+# kind when the record was created without a price (the key is dropped
+# while the price is unknown, so a later fetch must be able to add it).
+_API_PRICE_KEYS = {
+    "tts": "price_per_1m_chars",
+    "image": "price_per_image",
+    "music": "price_per_track_usd",
+    "video": "price_per_clip_range_usd",
+}
+
+
 def _apply_specialty_price(row: dict, live: dict) -> None:
     extra = row.setdefault("extra", {})
     if "price_per_1m_chars" in extra:
@@ -158,6 +169,15 @@ def _apply_specialty_price(row: dict, live: dict) -> None:
             min(live.get("specialty_prices", [live["specialty_price"]])),
             max(live.get("specialty_prices", [live["specialty_price"]])),
         ]
+    else:
+        price_key = _API_PRICE_KEYS.get(extra.get("api"))
+        if price_key == "price_per_clip_range_usd":
+            extra[price_key] = [
+                min(live.get("specialty_prices", [live["specialty_price"]])),
+                max(live.get("specialty_prices", [live["specialty_price"]])),
+            ]
+        elif price_key is not None:
+            extra[price_key] = live["specialty_price"]
 
 
 def _specialty_record(model_id: str, category: str, live: dict | None) -> dict:

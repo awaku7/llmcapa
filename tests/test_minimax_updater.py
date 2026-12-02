@@ -180,3 +180,19 @@ def test_build_models_derives_and_preserves() -> None:
     assert rows["speech-2.8-hd"]["extra"]["price_per_1m_chars"] == 100.0
     assert rows["speech-2.6-hd"]["output_modalities"] == ["audio"]
     assert rows["speech-2.6-hd"]["supports_chat_completion"] is False
+
+
+def test_build_models_prices_specialty_record_created_without_price() -> None:
+    # First build: the roster lists the model but pricing does not, so
+    # its record is created with no price key in extra.
+    first = _update_minimax.build_models(roster={"speech-2.6-hd": "audio"}, existing=[])
+    assert "price_per_1m_chars" not in first[0]["extra"]
+
+    # Second build: a later fetch lists the price, and it must land on
+    # the existing record even though the price key was never stored.
+    second = _update_minimax.build_models(
+        prices={"speech-2.6-hd": {"specialty_price": 100.0}},
+        roster={"speech-2.6-hd": "audio"},
+        existing=first,
+    )
+    assert second[0]["extra"]["price_per_1m_chars"] == 100.0
