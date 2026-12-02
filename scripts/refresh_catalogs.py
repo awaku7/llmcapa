@@ -7,6 +7,7 @@ failures are rolled back without losing earlier successful updates.
 from __future__ import annotations
 
 import argparse
+import ast
 import copy
 import json
 import os
@@ -22,6 +23,10 @@ from provider_updates._catalog_io import serialize_json
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "src" / "llmcapa" / "data"
+# A Hugging Face refresh may append newly seen tags to the master table;
+# that file is refreshed (validated, staged, rolled back) together with
+# the Hugging Face catalog and with no other provider.
+MASTERS_RELATIVE_PATH = "src/llmcapa/_masters.py"
 DEFAULT_OUTPUT = ROOT / "outputs" / "catalog_refresh"
 CATALOG_FILENAME_OVERRIDES = {
     "azure-foundry": "azure_foundry.json",
@@ -476,6 +481,55 @@ def compare_catalogs(
     return {"added": added, "removed": removed, "modified": modified}
 
 
+def parse_huggingface_tags(source: str) -> tuple[str, ...]:
+    """Extract the HUGGINGFACE_TAGS tuple from _masters.py source."""
+    for node in ast.parse(source).body:
+        target = None
+        value = None
+        if isinstance(node, ast.AnnAssign):
+            target, value = node.target, node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        if isinstance(target, ast.Name) and target.id == "HUGGINGFACE_TAGS":
+            if value is None:
+                break
+            tags = ast.literal_eval(value)
+            if not isinstance(tags, tuple) or not all(
+                isinstance(tag, str) for tag in tags
+            ):
+                break
+            return tags
+    raise ValueError("HUGGINGFACE_TAGS not found in _masters.py")
+
+
+def validate_master_tags_append_only(new_source: str, old_source: str) -> None:
+    """Reject a master-table change that is not a pure append.
+
+    Existing tag indexes are stored in catalogs, so reordering, editing,
+    or removing an entry would silently corrupt those references.
+    """
+    old_tags = parse_huggingface_tags(old_source)
+    new_tags = parse_huggingface_tags(new_source)
+    if new_tags[: len(old_tags)] != old_tags:
+        raise ValueError(
+            "HUGGINGFACE_TAGS must be append-only: existing entries changed"
+        )
+
+
+def staged_masters_source() -> str:
+    """Return _masters.py as staged in the index (the pre-refresh state)."""
+    try:
+        result = subprocess.run(
+            ["git", "show", f":{MASTERS_RELATIVE_PATH}"],
+            cwd=ROOT,
+            check=True,
+            stdout=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("cannot read staged _masters.py") from exc
+    return result.stdout.decode("utf-8")
+
+
 def unstaged_files() -> set[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "-z", "--"],
@@ -517,6 +571,7 @@ def validate_staged_catalogs(
     # resume guard itself was just fixed to support this retry.
     resumable_paths = catalog_paths | {
         "scripts/refresh_catalogs.py",
+        MASTERS_RELATIVE_PATH,
         "src/llmcapa/registry.py",
         "src/llmcapa/_catalog_index.py",
         "src/llmcapa/_temporary_cache.py",
@@ -638,9 +693,20 @@ def run_provider(
             raise RuntimeError(f"updater exited with code {returncode}{detail}")
 
         touched = unstaged_files()
-        unexpected = touched - {relative_path}
+        allowed = {relative_path}
+        if provider == "huggingface":
+            allowed.add(MASTERS_RELATIVE_PATH)
+        unexpected = touched - allowed
         if unexpected:
             raise ValueError(f"unexpected files modified: {sorted(unexpected)}")
+        masters_touched = MASTERS_RELATIVE_PATH in touched
+        if masters_touched:
+            # The catalog stores tag indexes into this table, so it may
+            # only grow by appending; anything else corrupts references.
+            validate_master_tags_append_only(
+                (ROOT / MASTERS_RELATIVE_PATH).read_text(encoding="utf-8"),
+                staged_masters_source(),
+            )
 
         updated = load_catalog(path)
         retained = retain_unlisted_models(previous, updated)
@@ -669,7 +735,16 @@ def run_provider(
         diff = compare_catalogs(previous, updated)
         if relative_path in touched and any(diff.values()):
             subprocess.run(["git", "add", "--", relative_path], cwd=ROOT, check=True)
-        status["status"] = "updated" if any(diff.values()) else "unchanged"
+        if masters_touched:
+            # Stage the master table together with the catalog: the
+            # finally block restores unstaged files, so leaving it
+            # unstaged would discard the tags the new catalog references.
+            subprocess.run(
+                ["git", "add", "--", MASTERS_RELATIVE_PATH], cwd=ROOT, check=True
+            )
+        status["status"] = (
+            "updated" if any(diff.values()) or masters_touched else "unchanged"
+        )
         status["changes"] = diff
     except subprocess.TimeoutExpired:
         status["reason"] = f"updater timed out after {timeout_seconds}s"

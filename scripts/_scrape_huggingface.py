@@ -46,7 +46,11 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from llmcapa._masters import encode_huggingface_tags
+from llmcapa._masters import (
+    encode_huggingface_tags,
+    extend_huggingface_tags,
+    huggingface_tag_ref,
+)
 
 API_BASE = "https://huggingface.co/api/models"
 DEFAULT_MIN_DOWNLOADS = 1000  # skip models with fewer than 1,000 downloads
@@ -427,6 +431,60 @@ def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[di
     return merged
 
 
+
+def append_master_tags(new_tags: list[str], masters_path: Path) -> None:
+    """Append tags to HUGGINGFACE_TAGS in llmcapa/_masters.py.
+
+    The table is append-only: existing entries keep their indexes, so
+    catalogs already storing references stay valid.
+    """
+    if not new_tags:
+        return
+    text = masters_path.read_text(encoding="utf-8")
+    marker = "\n)\n\n_HUGGINGFACE_TAG_IDS"
+    index = text.find(marker)
+    if index == -1:
+        raise RuntimeError("HUGGINGFACE_TAGS terminator not found in _masters.py")
+    lines = "".join(f"    {json.dumps(tag, ensure_ascii=False)},\n" for tag in new_tags)
+    masters_path.write_text(
+        text[:index] + "\n" + lines + text[index + 1 :], encoding="utf-8"
+    )
+
+
+def register_new_tags(
+    models: list[dict], masters_path: Path | None = None
+) -> list[str]:
+    """Append tags the master table does not know yet, then register them.
+
+    New tags are appended to HUGGINGFACE_TAGS in _masters.py in sorted
+    order (append-only: existing indexes never move) and registered in
+    the in-process table, so encode_huggingface_tags can resolve them
+    in this same run. Returns the tags that were added.
+    """
+    unknown: set[str] = set()
+    for record in models:
+        extra = record.get("extra") if isinstance(record, dict) else None
+        if not isinstance(extra, dict):
+            continue
+        tags = extra.get("huggingface_tags")
+        if not isinstance(tags, list):
+            continue
+        for tag in tags:
+            if isinstance(tag, str) and huggingface_tag_ref(tag) is None:
+                unknown.add(tag)
+    if not unknown:
+        return []
+    if masters_path is None:
+        masters_path = (
+            Path(__file__).resolve().parent.parent / "src" / "llmcapa" / "_masters.py"
+        )
+    new_tags = sorted(unknown)
+    append_master_tags(new_tags, masters_path)
+    added = extend_huggingface_tags(new_tags)
+    print(f"Appended {len(added)} new tags to HUGGINGFACE_TAGS")
+    return added
+
+
 def main():
     save = "--save" in sys.argv
     min_downloads = DEFAULT_MIN_DOWNLOADS
@@ -474,6 +532,7 @@ def main():
             ):
                 previous = previous_data["models"]
         output["models"] = retain_unlisted_models(unique, previous)
+        register_new_tags(output["models"])
         output["models"] = [
             encode_huggingface_tags(record) for record in output["models"]
         ]
