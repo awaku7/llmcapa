@@ -66349,6 +66349,25 @@ def huggingface_tag_ref(tag: str) -> int | None:
     return _HUGGINGFACE_TAG_IDS.get(tag)
 
 
+def extend_huggingface_tags(new_tags: list[str]) -> list[str]:
+    """Register new tags in the in-process table, append-only.
+
+    Returns the tags that were actually added (already-known tags are
+    skipped). Maintenance scripts persist the same append to this file
+    first, then call this so encoding in the same process can resolve
+    the new tags; the runtime loader only ever reads the table.
+    """
+    global HUGGINGFACE_TAGS
+    additions = [tag for tag in new_tags if tag not in _HUGGINGFACE_TAG_IDS]
+    if not additions:
+        return []
+    base = len(HUGGINGFACE_TAGS)
+    HUGGINGFACE_TAGS = HUGGINGFACE_TAGS + tuple(additions)
+    for offset, tag in enumerate(additions):
+        _HUGGINGFACE_TAG_IDS[tag] = base + offset
+    return additions
+
+
 def encode_huggingface_tags(record: dict) -> dict:
     """Encode registered Hugging Face tag strings as append-only master refs.
 

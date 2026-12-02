@@ -164,6 +164,104 @@ def test_run_provider_compacts_updater_output_for_any_provider(tmp_path, monkeyp
     assert json.loads(contents) == updated
 
 
+_OLD_MASTERS = 'HUGGINGFACE_TAGS: tuple[str, ...] = (\n    "alpha",\n    "beta",\n)\n'
+_NEW_MASTERS = (
+    "HUGGINGFACE_TAGS: tuple[str, ...] = (\n"
+    '    "alpha",\n    "beta",\n    "gamma",\n)\n'
+)
+
+
+def test_master_tags_must_be_append_only():
+    refresh.validate_master_tags_append_only(_NEW_MASTERS, _OLD_MASTERS)
+    refresh.validate_master_tags_append_only(_OLD_MASTERS, _OLD_MASTERS)
+    with pytest.raises(ValueError, match="append-only"):
+        refresh.validate_master_tags_append_only(
+            _OLD_MASTERS.replace('"beta"', '"changed"'), _OLD_MASTERS
+        )
+    with pytest.raises(ValueError, match="append-only"):
+        refresh.validate_master_tags_append_only(
+            'HUGGINGFACE_TAGS: tuple[str, ...] = (\n    "alpha",\n)\n',
+            _OLD_MASTERS,
+        )
+
+
+def test_resume_accepts_staged_master_table():
+    refresh.validate_staged_catalogs(
+        {"src/llmcapa/_masters.py"}, allow_staged_catalogs=True
+    )
+
+
+def _run_provider_with_fake_updater(tmp_path, monkeypatch, provider, filename, touched):
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    catalog_path = data_dir / filename
+    previous = _complete_catalog()
+    catalog_path.write_bytes(refresh.serialize_json(previous).encode("utf-8"))
+    updated = json.loads(json.dumps(previous))
+    updated["models"][0]["context_window"] = 2048
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            catalog_path.write_text(
+                json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return 0
+
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(refresh, "unstaged_files", lambda: set(touched))
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    added = []
+    monkeypatch.setattr(
+        refresh.subprocess,
+        "run",
+        lambda args, **_kwargs: added.append(args),
+    )
+    result = refresh.run_provider(
+        provider, timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+    return result, added
+
+
+def test_run_provider_stages_master_table_with_huggingface_catalog(
+    tmp_path, monkeypatch
+):
+    masters_path = tmp_path / "src" / "llmcapa" / "_masters.py"
+    masters_path.parent.mkdir(parents=True, exist_ok=True)
+    masters_path.write_text(_NEW_MASTERS, encoding="utf-8")
+    monkeypatch.setattr(refresh, "staged_masters_source", lambda: _OLD_MASTERS)
+
+    result, added = _run_provider_with_fake_updater(
+        tmp_path,
+        monkeypatch,
+        "huggingface",
+        "huggingface.json",
+        {"src/llmcapa/data/huggingface.json", "src/llmcapa/_masters.py"},
+    )
+
+    assert result["status"] == "updated"
+    assert ["git", "add", "--", "src/llmcapa/data/huggingface.json"] in added
+    assert ["git", "add", "--", "src/llmcapa/_masters.py"] in added
+
+
+def test_run_provider_rejects_master_table_change_for_other_providers(
+    tmp_path, monkeypatch
+):
+    result, _added = _run_provider_with_fake_updater(
+        tmp_path,
+        monkeypatch,
+        "google",
+        "google.json",
+        {"src/llmcapa/data/google.json", "src/llmcapa/_masters.py"},
+    )
+
+    assert result["status"] == "failed"
+    assert "unexpected files modified" in result["reason"]
+
+
 def test_run_provider_reports_final_updater_error(tmp_path, monkeypatch):
     monkeypatch.setattr(refresh, "ROOT", tmp_path)
     data_dir = tmp_path / "src" / "llmcapa" / "data"
