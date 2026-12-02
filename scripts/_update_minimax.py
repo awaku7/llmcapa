@@ -1,14 +1,29 @@
-"""Build/refresh minimax.json from official MiniMax PayGO + Chat Completions docs.
+"""Build/refresh minimax.json from the official MiniMax documentation.
 
-Sources (Playwright 2026-07-18):
+Model data is derived from the docs by scripts/_scrape_minimax.py
+(Mintlify serves every page as Markdown):
+
+- the Anthropic API reference lists the supported text models with
+  context windows, input content types, thinking support and reasoning
+  effort values;
+- the chat reference schema states the maximum output tokens;
+- the pricing guide gives text and specialty prices;
+- the models overview lists the audio / image / music model ids.
+
+Models the docs no longer mention are carried over from the bundled
+catalog unchanged, so their data lives in the catalog instead of in
+code tables.
+
+Sources:
 - https://platform.minimax.io/docs/guides/models-intro
 - https://platform.minimax.io/docs/guides/pricing-paygo
+- https://platform.minimax.io/docs/api-reference/text-anthropic-api
 - https://platform.minimax.io/docs/api-reference/text-chat
-Shape: Capability JSON with pricing + extra (cache / long-ctx / specialty units)
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -19,14 +34,24 @@ except ModuleNotFoundError:  # Direct execution: python scripts/_update_minimax.
     from _metadata_loader import apply_context_window_overrides
 
 try:
-    from scripts._scrape_minimax import fetch_minimax_catalog
+    from scripts._scrape_minimax import (
+        fetch_minimax_catalog,
+        fetch_minimax_roster,
+        fetch_minimax_specs,
+    )
 except ModuleNotFoundError:
     try:
-        from _scrape_minimax import fetch_minimax_catalog
+        from _scrape_minimax import (
+            fetch_minimax_catalog,
+            fetch_minimax_roster,
+            fetch_minimax_specs,
+        )
     except ModuleNotFoundError:
-        # The optional Playwright scraper is not bundled with the repository;
-        # the updater then reuses the bundled snapshot instead of live prices.
+        # The scraper is optional at import time; without it the updater
+        # rebuilds from the bundled catalog alone.
         fetch_minimax_catalog = None
+        fetch_minimax_roster = None
+        fetch_minimax_specs = None
 
 WORKDIR = Path(__file__).resolve().parents[1]
 OUT = WORKDIR / "src" / "llmcapa" / "data" / "minimax.json"
@@ -34,300 +59,44 @@ INSTALLED = (
     Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data" / "minimax.json"
 )
 SOURCE_PRICING = "https://platform.minimax.io/docs/guides/pricing-paygo"
-SOURCE_MODELS = "https://platform.minimax.io/docs/guides/models-intro"
-SOURCE_CHAT = "https://platform.minimax.io/docs/api-reference/text-chat"
 
-# Official Chat Completions model enum (docs) + PayGO pricing
-# M3 permanent 50% off applied as list effective price for ≤512k tier.
-TEXT_MODELS = [
-    {
-        "model_id": "MiniMax-M3",
-        "display_name": "MiniMax M3",
-        "max_output_tokens": 524_288,
-        "input_modalities": ["text", "image", "video"],
-        "output_modalities": ["text"],
-        "supports_vision": True,
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_reasoning": True,
-        "supports_thinking_budget": False,
-        "thinking_control": {
-            "kind": "toggle",
-            "parameter": "thinking",
-            "values": ["enabled", "disabled"],
-            "encoding": {
-                "enabled": {"type": "enabled"},
-                "disabled": {"type": "disabled"},
-            },
-        },
-        "pricing": {"input_per_1m": 0.30, "output_per_1m": 1.20, "currency": "USD"},
-        "aliases": ["minimax-m3", "MiniMax-M3"],
-        "extra": {
-            "source": SOURCE_PRICING,
-            "pricing_note": "permanent 50% off ≤512k (list $0.60/$2.40); >512k $0.60/$2.40",
-            "cache_read_per_1m": 0.06,
-            "long_context_threshold": 512_000,
-            "long_context_input_per_1m": 0.60,
-            "long_context_output_per_1m": 2.40,
-            "priority_tier_multiplier": 1.5,
-            "recommended_max_completion_tokens": 131_072,
-            "features": [
-                "image_understanding",
-                "video_understanding",
-                "adaptive_thinking",
-            ],
-        },
-    },
-    {
-        "model_id": "MiniMax-M2.7",
-        "display_name": "MiniMax M2.7",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_reasoning": True,
-        "pricing": {"input_per_1m": 0.30, "output_per_1m": 1.20, "currency": "USD"},
-        "aliases": ["minimax-m2.7"],
-        "extra": {
-            "source": SOURCE_PRICING,
-            "cache_read_per_1m": 0.06,
-            "cache_write_per_1m": 0.375,
-        },
-    },
-    {
-        "model_id": "MiniMax-M2.7-highspeed",
-        "display_name": "MiniMax M2.7 Highspeed",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_reasoning": True,
-        "pricing": {"input_per_1m": 0.60, "output_per_1m": 2.40, "currency": "USD"},
-        "aliases": ["minimax-m2.7-highspeed"],
-        "extra": {"source": SOURCE_PRICING, "tier": "highspeed"},
-    },
-    {
-        "model_id": "MiniMax-M2.5",
-        "display_name": "MiniMax M2.5",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_reasoning": True,
-        "pricing": {"input_per_1m": 0.30, "output_per_1m": 1.20, "currency": "USD"},
-        "aliases": ["minimax-m2.5"],
-        "extra": {"source": SOURCE_PRICING},
-    },
-    {
-        "model_id": "MiniMax-M2.5-highspeed",
-        "display_name": "MiniMax M2.5 Highspeed",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_reasoning": True,
-        "pricing": {"input_per_1m": 0.60, "output_per_1m": 2.40, "currency": "USD"},
-        "aliases": ["minimax-m2.5-highspeed"],
-        "extra": {"source": SOURCE_PRICING, "tier": "highspeed"},
-    },
-    {
-        "model_id": "MiniMax-M2.1",
-        "display_name": "MiniMax M2.1",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "pricing": {"input_per_1m": 0.30, "output_per_1m": 1.20, "currency": "USD"},
-        "aliases": ["minimax-m2.1"],
-        "extra": {"source": SOURCE_PRICING},
-    },
-    {
-        "model_id": "MiniMax-M2.1-highspeed",
-        "display_name": "MiniMax M2.1 Highspeed",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "pricing": {"input_per_1m": 0.60, "output_per_1m": 2.40, "currency": "USD"},
-        "aliases": ["minimax-m2.1-highspeed"],
-        "extra": {"source": SOURCE_PRICING, "tier": "highspeed"},
-    },
-    {
-        "model_id": "MiniMax-M2",
-        "display_name": "MiniMax M2",
-        "max_output_tokens": 131_072,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "pricing": {"input_per_1m": 0.30, "output_per_1m": 1.20, "currency": "USD"},
-        "aliases": ["minimax-m2"],
-        "extra": {"source": SOURCE_PRICING},
-    },
-    # Legacy / third-party mirror ids retained for lookup
-    {
-        "model_id": "minimax-m1",
-        "display_name": "MiniMax M1",
-        "max_output_tokens": 100_000,
-        "input_modalities": ["text"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "pricing": {"input_per_1m": 0.55, "output_per_1m": 2.20, "currency": "USD"},
-        "aliases": [],
-        "deprecated": False,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "note": "legacy generation; still listed on some mirrors",
-        },
-    },
-    {
-        "model_id": "minimax-01",
-        "display_name": "MiniMax-01",
-        "max_output_tokens": 100_000,
-        "input_modalities": ["text", "image"],
-        "output_modalities": ["text"],
-        "supports_vision": True,
-        "supports_function_calling": True,
-        "pricing": {"input_per_1m": 0.20, "output_per_1m": 1.10, "currency": "USD"},
-        "aliases": [],
-        "extra": {"source": SOURCE_PRICING, "note": "legacy multimodal"},
-    },
-]
-
-AUDIO_MODELS = [
-    {
-        "model_id": "speech-2.8-hd",
-        "display_name": "Speech 2.8 HD",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text"],
+# Shape of a first record for a specialty model the docs list but the
+# catalog does not carry yet, keyed by the roster category. The price
+# extra key matches the one the existing catalog records use.
+_SPECIALTY_SHAPES = {
+    "audio": {
         "output_modalities": ["audio"],
-        "supports_chat_completion": False,
-        "supports_streaming": True,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "price_per_1m_chars": 100.0,
-            "unit": "1m_chars",
-            "api": "tts",
-            "quality": "hd",
-        },
+        "extra": {"api": "tts", "price_per_1m_chars": None},
     },
-    {
-        "model_id": "speech-2.8-turbo",
-        "display_name": "Speech 2.8 Turbo",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "supports_chat_completion": False,
-        "supports_streaming": True,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "price_per_1m_chars": 60.0,
-            "unit": "1m_chars",
-            "api": "tts",
-            "quality": "turbo",
-        },
-    },
-]
-
-VIDEO_MODELS = [
-    {
-        "model_id": "Hailuo-2.3",
-        "display_name": "Hailuo 2.3",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text", "image"],
-        "output_modalities": ["video"],
-        "supports_chat_completion": False,
-        "supports_vision": True,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "price_per_clip_range_usd": [0.28, 0.56],
-            "unit": "clip",
-            "note": "varies by resolution/duration",
-            "api": "video",
-        },
-    },
-    {
-        "model_id": "Hailuo-2.3-Fast",
-        "display_name": "Hailuo 2.3 Fast",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text", "image"],
-        "output_modalities": ["video"],
-        "supports_chat_completion": False,
-        "supports_vision": True,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "unit": "clip",
-            "note": "faster/cheaper tier vs Hailuo 2.3",
-            "api": "video",
-        },
-    },
-]
-
-MUSIC_MODELS = [
-    {
-        "model_id": "music-3.0",
-        "display_name": "Music 3.0",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "supports_chat_completion": False,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "price_per_track_usd": 0.15,
-            "max_duration_min": 5,
-            "unit": "track",
-            "api": "music",
-        },
-    },
-]
-
-IMAGE_MODELS = [
-    {
-        "model_id": "image-01",
-        "display_name": "Image-01",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text"],
+    "image": {
         "output_modalities": ["image"],
-        "supports_chat_completion": False,
-        "pricing": None,
-        "extra": {
-            "source": SOURCE_PRICING,
-            "price_per_image": 0.0035,
-            "unit": "image",
-            "api": "image",
-        },
+        "extra": {"api": "image", "price_per_image": None},
     },
-]
+    "music": {
+        "output_modalities": ["audio"],
+        "extra": {"api": "music", "price_per_track_usd": None},
+    },
+}
 
 
-def base_capability(**kwargs) -> dict:
-    d = {
+def _load_existing() -> list[dict]:
+    if not OUT.exists():
+        return []
+    return json.loads(OUT.read_text(encoding="utf-8")).get("models", [])
+
+
+def _base_record(model_id: str) -> dict:
+    return {
         "provider": "minimax",
-        "model_id": "",
-        "display_name": "",
+        "model_id": model_id,
+        "display_name": model_id,
         "context_window": 0,
         "max_output_tokens": 0,
         "input_modalities": ["text"],
         "output_modalities": ["text"],
         "supports_function_calling": False,
         "supports_json_mode": False,
+        "supports_json_schema": False,
         "supports_streaming": True,
         "supports_vision": False,
         "supports_reasoning": False,
@@ -350,94 +119,140 @@ def base_capability(**kwargs) -> dict:
         "thinking_control": None,
         "extra": {},
     }
-    d.update(kwargs)
-    # vision flag from modalities
-    if "image" in d.get("input_modalities", []) or "video" in d.get(
-        "input_modalities", []
-    ):
-        d["supports_vision"] = True
-    return d
 
 
-def build_models() -> list[dict]:
-    models: list[dict] = []
-    for group in (TEXT_MODELS, AUDIO_MODELS, VIDEO_MODELS, MUSIC_MODELS, IMAGE_MODELS):
-        for spec in group:
-            models.append(base_capability(**spec))
+def _apply_text_spec(row: dict, spec: dict) -> None:
+    """Apply the doc-derived fields of one text model to its record."""
+    if spec.get("context_window"):
+        row["context_window"] = spec["context_window"]
+    if spec.get("max_output_tokens"):
+        row["max_output_tokens"] = spec["max_output_tokens"]
+    if spec.get("input_modalities"):
+        row["input_modalities"] = list(spec["input_modalities"])
+    if spec.get("supports_function_calling"):
+        row["supports_function_calling"] = True
+    if spec.get("supports_reasoning"):
+        row["supports_reasoning"] = True
+    if spec.get("reasoning_effort_values"):
+        row["reasoning_effort_values"] = list(spec["reasoning_effort_values"])
+        row["supports_reasoning_effort"] = True
+    # The spec source is the Anthropic API reference itself.
+    row["supports_anthropic_api"] = True
+    row["supports_chat_completion"] = True
+    row["supports_streaming"] = True
+    row["supports_vision"] = any(
+        modality in row["input_modalities"] for modality in ("image", "video")
+    )
 
-    # stable sort: text first by id, then specialty
-    def sort_key(m: dict) -> tuple:
-        specialty = (
-            0 if m.get("supports_chat_completion", True) and m.get("pricing") else 1
-        )
-        return (specialty, m["model_id"].lower())
 
-    apply_context_window_overrides(models)
-    models.sort(key=sort_key)
-    return models
+def _apply_specialty_price(row: dict, live: dict) -> None:
+    extra = row.setdefault("extra", {})
+    if "price_per_1m_chars" in extra:
+        extra["price_per_1m_chars"] = live["specialty_price"]
+    elif "price_per_image" in extra:
+        extra["price_per_image"] = live["specialty_price"]
+    elif "price_per_track_usd" in extra:
+        extra["price_per_track_usd"] = live["specialty_price"]
+    elif "price_per_clip_range_usd" in extra:
+        extra["price_per_clip_range_usd"] = [
+            min(live.get("specialty_prices", [live["specialty_price"]])),
+            max(live.get("specialty_prices", [live["specialty_price"]])),
+        ]
 
 
-def main() -> None:
-    live_catalog = fetch_minimax_catalog() if fetch_minimax_catalog else {}
-    known_ids = {spec["model_id"] for spec in TEXT_MODELS}
-    live_updates = 0
-    for spec in TEXT_MODELS:
-        live = live_catalog.get(spec["model_id"])
-        if live and "input" in live and "output" in live:
-            spec["pricing"] = {
+def _specialty_record(model_id: str, category: str, live: dict | None) -> dict:
+    shape = _SPECIALTY_SHAPES[category]
+    row = _base_record(model_id)
+    row["output_modalities"] = list(shape["output_modalities"])
+    row["supports_chat_completion"] = False
+    extra = {"source": SOURCE_PRICING, **shape["extra"]}
+    price_key = next(key for key in extra if key.startswith("price_"))
+    if live and "specialty_price" in live:
+        extra[price_key] = live["specialty_price"]
+    else:
+        del extra[price_key]
+    row["extra"] = extra
+    return row
+
+
+def _sort_key(model: dict) -> tuple:
+    specialty = (
+        0 if model.get("supports_chat_completion", True) and model.get("pricing") else 1
+    )
+    return (specialty, model["model_id"].lower())
+
+
+def build_models(
+    specs: dict | None = None,
+    prices: dict | None = None,
+    roster: dict | None = None,
+    existing: list[dict] | None = None,
+) -> list[dict]:
+    specs = specs or {}
+    prices = prices or {}
+    roster = roster or {}
+    if existing is None:
+        existing = _load_existing()
+    rows: dict[str, dict] = {}
+    for row in existing:
+        rows[row["model_id"]] = copy.deepcopy(row)
+
+    # Text models documented in the API reference.
+    for model_id, spec in specs.items():
+        row = rows.get(model_id)
+        if row is None:
+            row = _base_record(model_id)
+            rows[model_id] = row
+        _apply_text_spec(row, spec)
+
+    # Specialty models listed in the overview but not yet catalogued.
+    for model_id, category in roster.items():
+        if model_id not in rows:
+            rows[model_id] = _specialty_record(model_id, category, prices.get(model_id))
+
+    # Live prices: text prices replace the pricing block; specialty
+    # prices refresh the matching extra field of an existing record.
+    for model_id, live in prices.items():
+        row = rows.get(model_id)
+        if "input" in live and "output" in live:
+            if row is None:
+                row = _base_record(model_id)
+                rows[model_id] = row
+            row["pricing"] = {
                 "input_per_1m": live["input"],
                 "output_per_1m": live["output"],
                 "currency": "USD",
             }
-            live_updates += 1
-    for model_id, live in live_catalog.items():
-        if model_id in known_ids or "input" not in live or "output" not in live:
-            continue
-        TEXT_MODELS.append(
-            {
-                "model_id": model_id,
-                "display_name": model_id,
-                "context_window": 0,
-                "max_output_tokens": 0,
-                "input_modalities": ["text"],
-                "output_modalities": ["text"],
-                "supports_function_calling": True,
-                "supports_json_mode": True,
-                "supports_reasoning": "thinking" in model_id.lower(),
-                "pricing": {
-                    "input_per_1m": live["input"],
-                    "output_per_1m": live["output"],
-                    "currency": "USD",
-                },
-                "aliases": [],
-                "extra": {"source": SOURCE_PRICING, "pricing_fetched": True},
-            }
-        )
-        live_updates += 1
+        elif "specialty_price" in live and row is not None:
+            _apply_specialty_price(row, live)
 
-    for spec in AUDIO_MODELS + VIDEO_MODELS + MUSIC_MODELS + IMAGE_MODELS:
-        live = live_catalog.get(spec["model_id"])
-        if not live or "specialty_price" not in live:
-            continue
-        extra = spec.setdefault("extra", {})
-        if "price_per_1m_chars" in extra:
-            extra["price_per_1m_chars"] = live["specialty_price"]
-        elif "price_per_image" in extra:
-            extra["price_per_image"] = live["specialty_price"]
-        elif "price_per_track_usd" in extra:
-            extra["price_per_track_usd"] = live["specialty_price"]
-        elif "price_per_clip_range_usd" in extra:
-            extra["price_per_clip_range_usd"] = [
-                min(live.get("specialty_prices", [live["specialty_price"]])),
-                max(live.get("specialty_prices", [live["specialty_price"]])),
-            ]
-        live_updates += 1
+    models = list(rows.values())
+    apply_context_window_overrides(models)
+    models.sort(key=_sort_key)
+    return models
 
-    models = build_models()
+
+def _fetch_or_empty(fetcher, label: str):
+    if fetcher is None:
+        return {}
+    try:
+        return fetcher()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # Offline or docs drift: keep the catalog values instead of failing.
+        print(f"minimax: {label} fetch failed ({exc}); keeping catalog values")
+        return {}
+
+
+def main() -> None:
+    prices = _fetch_or_empty(fetch_minimax_catalog, "pricing")
+    specs = _fetch_or_empty(fetch_minimax_specs, "spec")
+    roster = _fetch_or_empty(fetch_minimax_roster, "roster")
+    models = build_models(specs=specs, prices=prices, roster=roster)
     payload = {"models": models}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
     )
     if INSTALLED.parent.exists() and OUT.resolve() != INSTALLED.resolve():
         shutil.copy2(OUT, INSTALLED)
