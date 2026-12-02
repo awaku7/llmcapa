@@ -77,9 +77,7 @@ class _ModelListPageParser(HTMLParser):
         elif tag == "p" and self._capture_description:
             assert self._description_parts is not None
             assert self._current_model is not None
-            description = re.sub(
-                r"\s+", " ", " ".join(self._description_parts)
-            ).strip()
+            description = re.sub(r"\s+", " ", " ".join(self._description_parts)).strip()
             self.descriptions[self._current_model] = description
             self._description_parts = None
             self._capture_description = False

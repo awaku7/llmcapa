@@ -126,7 +126,9 @@ def _model_doc_section(markdown: str, spec: dict[str, Any]) -> str:
     for index, match in enumerate(headings):
         if match.group(1).strip() != heading:
             continue
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        end = (
+            headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        )
         section = markdown[match.end() : end]
         model_id = str(spec["model_id"])
         if model_id not in section:

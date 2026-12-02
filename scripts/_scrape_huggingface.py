@@ -45,6 +45,9 @@ from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from llmcapa._masters import encode_huggingface_tags
+
 API_BASE = "https://huggingface.co/api/models"
 DEFAULT_MIN_DOWNLOADS = 1000  # skip models with fewer than 1,000 downloads
 # Historical placeholder used by earlier refreshes; it was not source metadata.
@@ -471,6 +474,9 @@ def main():
             ):
                 previous = previous_data["models"]
         output["models"] = retain_unlisted_models(unique, previous)
+        output["models"] = [
+            encode_huggingface_tags(record) for record in output["models"]
+        ]
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(output, f, ensure_ascii=False, indent=2)
         print(f"Saved {len(output['models'])} models to {out_path}")
