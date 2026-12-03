@@ -306,3 +306,68 @@ def test_overview_api_matrix_is_parsed_without_endpoint_api_section():
     assert (
         updater._merge_official_model(curated, model)["pricing"] == curated["pricing"]
     )
+
+
+CLAUDE_CARD_WITH_GLOBAL_PROFILE = """# Claude Opus 4.5
+
+## Programmatic Access
+
+| **Endpoint** | **Model ID** | **Endpoint URL** | **Geo Inference ID** | **Global Inference ID** |
+| --- | --- | --- | --- | --- |
+| bedrock-runtime | N/A | `https://bedrock-runtime.{region}.amazonaws.com` | `us.anthropic.claude-opus-4-5-20251101-v1:0` | `global.anthropic.claude-opus-4-5-20251101-v1:0` |
+| bedrock-mantle | `anthropic.claude-opus-4-5` | `https://bedrock-mantle.{region}.api.aws` | N/A | N/A |
+"""
+
+CLAUDE_CARD_WITHOUT_GLOBAL_PROFILE = """# Claude Sonnet 4
+
+## Programmatic Access
+
+| **Endpoint** | **Model ID** | **Endpoint URL** |
+| --- | --- | --- |
+| bedrock-runtime | `anthropic.claude-sonnet-4-20250514-v1:0` | `https://bedrock-runtime.{region}.amazonaws.com` |
+"""
+
+
+def test_bedrock_claude_models_are_derived_from_model_cards():
+    updater = _updater()
+    index = (
+        "[Opus 4.5](model-card-anthropic-claude-opus-4-5.md), "
+        "[Sonnet 4](model-card-anthropic-claude-sonnet-4.md), "
+        "[Luna](model-card-openai-gpt-6-luna.md)"
+    )
+    pages = {
+        updater.MODEL_CARDS_URL: index,
+        updater.BEDROCK_DOCS_BASE
+        + "model-card-anthropic-claude-opus-4-5.md": CLAUDE_CARD_WITH_GLOBAL_PROFILE,
+        updater.BEDROCK_DOCS_BASE
+        + "model-card-anthropic-claude-sonnet-4.md": CLAUDE_CARD_WITHOUT_GLOBAL_PROFILE,
+    }
+    requested = []
+
+    def fetcher(url: str) -> str:
+        requested.append(url)
+        return pages[url]
+
+    assert updater.discover_bedrock_claude_models(fetcher) == {
+        "anthropic.claude-opus-4-5-20251101-v1:0": (
+            "claude-opus-4-5",
+            "anthropic-claude-opus-4-5",
+        )
+    }
+    # The non-Anthropic card is never fetched.
+    assert not any("openai" in url for url in requested)
+
+
+def test_anthropic_catalog_id_derivation():
+    updater = _updater()
+    assert (
+        updater._anthropic_catalog_id("anthropic.claude-opus-4-6-v1")
+        == "claude-opus-4-6"
+    )
+    assert (
+        updater._anthropic_catalog_id("anthropic.claude-haiku-4-5-20251001-v1:0")
+        == "claude-haiku-4-5"
+    )
+    assert updater._anthropic_catalog_id("anthropic.claude-opus-5-5") == (
+        "claude-opus-5-5"
+    )
