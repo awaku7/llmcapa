@@ -444,16 +444,26 @@ def test_google_tool_search_support_follows_official_model_list():
     scripts_path = str(Path(__file__).resolve().parents[1] / "scripts")
     sys.path.insert(0, scripts_path)
     try:
-        from _update_google import google_tool_search_support
+        from _update_google import google_tool_search_support, parse_tool_search_models
     finally:
         sys.path.remove(scripts_path)
 
-    # Google's official Tool Retrieval supported models (checked 2026-11-27).
-    assert google_tool_search_support("gemini-4-hydrogen") is True
-    assert google_tool_search_support("gemini-3.6-flash") is True
+    # The supported set is parsed from Google's official Tool Retrieval
+    # page; this fixture mirrors its Supported models section.
+    supported = parse_tool_search_models(
+        "## Supported models\n\n"
+        "* [`gemini-4-carbon`](/docs/models/gemini-4-carbon)\n"
+        "* [`gemini-4-neon`](/docs/models/gemini-4-neon)\n"
+        "* [`gemini-4-hydrogen`](/docs/models/gemini-4-hydrogen)\n"
+        "* [`gemini-4-argon`](/docs/models/gemini-4-argon)\n"
+        "* [`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)\n"
+        "* [`gemini-3.6-flash`](/docs/models/gemini-3.6-flash)\n"
+    )
+    assert google_tool_search_support("gemini-4-hydrogen", supported) is True
+    assert google_tool_search_support("gemini-3.6-flash", supported) is True
     # Anything else stays unknown, including other Gemini 3.x models.
-    assert google_tool_search_support("gemini-3.7-flash") is None
-    assert google_tool_search_support("gemini-2.5-pro") is None
+    assert google_tool_search_support("gemini-3.7-flash", supported) is None
+    assert google_tool_search_support("gemini-2.5-pro", supported) is None
 
 
 def test_tool_search_detail_attached_from_master():
