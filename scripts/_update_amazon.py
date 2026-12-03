@@ -46,28 +46,6 @@ BEDROCK_DOCS_BASE = "https://docs.aws.amazon.com/bedrock/latest/userguide/"
 BEDROCK_RUNTIME_URL = "https://bedrock-runtime.{region}.amazonaws.com"
 BEDROCK_MANTLE_URL = "https://bedrock-mantle.{region}.api.aws"
 ANTHROPIC_DATA = WORKDIR / "src" / "llmcapa" / "data" / "anthropic.json"
-BEDROCK_CLAUDE_MODELS = {
-    "anthropic.claude-opus-5-5": ("claude-opus-5-5", "anthropic-claude-opus-5-5"),
-    "anthropic.claude-sonnet-5-5": ("claude-sonnet-5-5", "anthropic-claude-sonnet-5-5"),
-    "anthropic.claude-opus-5": ("claude-opus-5", "anthropic-claude-opus-5"),
-    "anthropic.claude-sonnet-5": ("claude-sonnet-5", "anthropic-claude-sonnet-5"),
-    "anthropic.claude-opus-4-8": ("claude-opus-4-8", "anthropic-claude-opus-4-8"),
-    "anthropic.claude-opus-4-7": ("claude-opus-4-7", "anthropic-claude-opus-4-7"),
-    "anthropic.claude-opus-4-6-v1": ("claude-opus-4-6", "anthropic-claude-opus-4-6"),
-    "anthropic.claude-sonnet-4-6": ("claude-sonnet-4-6", "anthropic-claude-sonnet-4-6"),
-    "anthropic.claude-opus-4-5-20251101-v1:0": (
-        "claude-opus-4-5",
-        "anthropic-claude-opus-4-5",
-    ),
-    "anthropic.claude-sonnet-4-5-20250929-v1:0": (
-        "claude-sonnet-4-5",
-        "anthropic-claude-sonnet-4-5",
-    ),
-    "anthropic.claude-haiku-4-5-20251001-v1:0": (
-        "claude-haiku-4-5",
-        "anthropic-claude-haiku-4-5",
-    ),
-}
 SOURCE_API = (
     "https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/"
     "bedrock/USD/current/bedrock.json"
@@ -723,8 +701,65 @@ def text_extra(
     return e
 
 
-def add_bedrock_claude_models(models: list[dict]) -> int:
+def _anthropic_catalog_id(bedrock_id: str) -> str:
+    """Map a Bedrock model ID to the matching Anthropic catalog model ID.
+
+    Bedrock IDs add the "anthropic." prefix plus, for some generations, a
+    release-date suffix and a version suffix ("-v1" / "-v1:0"); the
+    Anthropic catalog uses the bare model name.
+    """
+    catalog_id = bedrock_id.removeprefix("anthropic.")
+    catalog_id = re.sub(r"-v\d+(:\d+)?$", "", catalog_id)
+    return re.sub(r"-\d{8}$", "", catalog_id)
+
+
+def discover_bedrock_claude_models(
+    fetcher=None,
+) -> dict[str, tuple[str, str]]:
+    """Derive the Bedrock Claude model map from AWS's official model cards.
+
+    Returns {bedrock_model_id: (anthropic_catalog_id, card_slug)}. The
+    Bedrock ID is the model card's global cross-Region inference profile
+    ID without its "global." prefix; cards that publish no global profile
+    are not on-demand Bedrock models and are skipped.
+    """
+    fetch = fetcher or fetch_text
+    index = fetch(MODEL_CARDS_URL)
+    urls = [
+        url
+        for url in discover_model_card_urls(index)
+        if "/model-card-anthropic-" in url
+    ]
+    cards: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = {executor.submit(fetch, url): url for url in urls}
+        for future in as_completed(futures):
+            try:
+                cards[futures[future]] = future.result()
+            except (OSError, ValueError, RuntimeError):
+                continue
+    discovered: dict[str, tuple[str, str]] = {}
+    for url, markdown in cards.items():
+        slug = url.rsplit("/", 1)[-1].removeprefix("model-card-").removesuffix(".md")
+        canonical, aliases, _endpoints = _parse_programmatic_access(markdown)
+        global_ids = [
+            value
+            for value in [canonical, *aliases]
+            if value.startswith("global.anthropic.")
+        ]
+        if not global_ids:
+            continue
+        bedrock_id = global_ids[0].removeprefix("global.")
+        discovered[bedrock_id] = (_anthropic_catalog_id(bedrock_id), slug)
+    return discovered
+
+
+def add_bedrock_claude_models(
+    models: list[dict], claude_models: dict[str, tuple[str, str]] | None = None
+) -> int:
     """Add Claude models whose AWS model cards explicitly expose Computer use."""
+    if claude_models is None:
+        claude_models = discover_bedrock_claude_models()
     anthropic_models = {
         model.get("model_id"): model
         for model in json.loads(ANTHROPIC_DATA.read_text(encoding="utf-8")).get(
@@ -733,7 +768,7 @@ def add_bedrock_claude_models(models: list[dict]) -> int:
     }
     by_id = {model.get("model_id"): model for model in models}
     inserted = 0
-    for bedrock_id, (anthropic_id, card_slug) in BEDROCK_CLAUDE_MODELS.items():
+    for bedrock_id, (anthropic_id, card_slug) in claude_models.items():
         if bedrock_id in by_id:
             continue
         source = anthropic_models.get(anthropic_id)

@@ -326,7 +326,15 @@ def test_amazon_updater_can_reconcile_bedrock_models_without_optional_scraper(
     )
     monkeypatch.setattr(updater, "ANTHROPIC_DATA", source)
     models = []
-    inserted = updater.add_bedrock_claude_models(models)
+    inserted = updater.add_bedrock_claude_models(
+        models,
+        {
+            "anthropic.claude-opus-5-5": (
+                "claude-opus-5-5",
+                "anthropic-claude-opus-5-5",
+            )
+        },
+    )
     assert inserted == 1
     assert models[0]["model_id"] == "anthropic.claude-opus-5-5"
     assert models[0]["computer_use"]["tool_type"] == "computer_20251124"
