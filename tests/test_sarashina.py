@@ -431,6 +431,38 @@ def test_sarashina_derived_fields_require_explicit_statements() -> None:
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
 
 
+def test_sarashina_guard_role_requires_explicit_statement() -> None:
+    # The documented moderation statement identifies the guard model.
+    pages = _fixture_pages()
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    guard = models["sarashina3-guard"]
+    assert guard["supports_function_calling"] is False
+    assert guard["supports_json_mode"] is None
+    assert guard["supports_json_schema"] is None
+    assert guard["extra"]["model_class"] == "moderation"
+    assert guard["extra"]["moderation_categories"] == ["T1", "T2", "T3"]
+
+    # Rewording the guard detail section so it no longer mentions
+    # moderation must fail closed, not silently publish the guard as
+    # a general-purpose chat model.
+    pages = _fixture_pages()
+    pages["models"] = pages["models"].replace(
+        "モデレーション専用モデルです", "専用モデルです"
+    )
+    with pytest.raises(ValueError, match="guard"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+    # Removing the guard's moderation categories must fail closed
+    # too, not silently publish an empty category list.
+    pages = _fixture_pages()
+    pages["models"] = pages["models"].replace(
+        "有害カテゴリ一覧 暴言(T1)、差別(T2)、有害表現(T3)", "有害カテゴリ一覧"
+    )
+    with pytest.raises(ValueError, match="moderation categories"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+
 def test_sarashina_fetch_reads_rendered_page_text(monkeypatch) -> None:
     url = "https://docs.sarashina.ai/models"
     calls = []

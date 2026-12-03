@@ -492,14 +492,23 @@ def parse_docs(pages: dict[str, str]) -> dict:
     chat = references["chat"]
     if chat["thinking_id"] not in chat["models"]:
         raise ValueError("sarashina thinking model is not a chat model")
-    guard_id = next(
-        (
-            model_id
-            for model_id in chat["models"]
-            if "モデレーション" in sections.get(displays[model_id], "")
-        ),
-        None,
-    )
+    # The guard (moderation-only) model is identified only by an
+    # explicit moderation statement in its detail section. Absence of
+    # that statement is not evidence that every chat model is
+    # general-purpose: if the role cannot be established for exactly
+    # one chat model, fail closed instead of publishing the guard as
+    # a general chat model.
+    guard_candidates = [
+        model_id
+        for model_id in chat["models"]
+        if "モデレーション" in sections.get(displays[model_id], "")
+    ]
+    if len(guard_candidates) != 1:
+        raise ValueError(
+            "sarashina models page does not identify exactly one "
+            "guard (moderation) model"
+        )
+    guard_id = guard_candidates[0]
     by_class = {class_name: [] for class_name in PROTOCOLS}
     for model_id, class_name in classes.items():
         by_class[class_name].append(model_id)
@@ -518,17 +527,18 @@ def parse_docs(pages: dict[str, str]) -> dict:
     asr = references["speech_recognition"]
     if asr["max_duration_seconds"] != limits[by_class["asr"][0]][0]:
         raise ValueError("sarashina ASR duration limit disagrees across pages")
-    guard_categories: list[str] = []
-    if guard_id is not None:
-        codes = sorted(
-            {
-                int(code)
-                for code in re.findall(
-                    r"\(T(\d+)\)", sections.get(displays[guard_id], "")
-                )
-            }
+    codes = sorted(
+        {
+            int(code)
+            for code in re.findall(r"\(T(\d+)\)", sections.get(displays[guard_id], ""))
+        }
+    )
+    guard_categories = [f"T{code}" for code in codes]
+    if not guard_categories:
+        raise ValueError(
+            "sarashina models page lists no moderation categories "
+            "for the guard model"
         )
-        guard_categories = [f"T{code}" for code in codes]
     return {
         "roster": roster,
         "limits": limits,
