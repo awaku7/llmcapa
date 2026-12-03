@@ -1203,19 +1203,38 @@ def reconcile_computer_use(models: list[dict]) -> None:
             model.pop("computer_use", None)
 
 
-# Tool Retrieval supported models, from Google's official list
-# (https://aistudio.google.com/docs/tool-retrieval, checked 2026-11-27).
-# The feature is preview and Interactions API only. Models not listed
-# stay unknown rather than unsupported: the docs list is exact, and this
-# catalog also covers surfaces other than the Interactions API.
-TOOL_SEARCH_MODELS = {
-    "gemini-4-carbon",
-    "gemini-4-neon",
-    "gemini-4-hydrogen",
-    "gemini-4-argon",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-}
+# Tool Retrieval (tool_search) support is documented on Google's official
+# Tool Retrieval page. The feature is preview and Interactions API only.
+TOOL_RETRIEVAL_SOURCE = "https://ai.google.dev/gemini-api/docs/tool-retrieval"
+
+
+def parse_tool_search_models(markdown: str) -> set[str]:
+    """Extract the Tool Retrieval supported-model list from the docs page.
+
+    Models not listed stay unknown rather than unsupported: the docs list
+    is exact, and this catalog also covers surfaces other than the
+    Interactions API.
+    """
+    match = re.search(
+        r"^##\s+Supported models\s*$\n(.*?)(?=^##\s+|\Z)",
+        markdown,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if match is None:
+        raise ValueError("Tool Retrieval page has no Supported models section")
+    models = set(re.findall(r"\(/docs/models/([a-z0-9.\-]+)\)", match.group(1)))
+    if not models:
+        raise ValueError("Tool Retrieval page lists no supported models")
+    return models
+
+
+def fetch_tool_search_models(fetcher=None) -> set[str]:
+    """Fetch and parse the official Tool Retrieval supported-model list."""
+    fetch_page = fetcher or fetch
+    return parse_tool_search_models(
+        google_docs_markdown(fetch_page(TOOL_RETRIEVAL_SOURCE))
+    )
+
 
 # Gemini API models in Google's official Interactions API support table
 # (https://ai.google.dev/gemini-api/docs/interactions, checked 2026-11-27).
@@ -1255,9 +1274,11 @@ def apply_google_interactions_api(model: dict) -> None:
     )
 
 
-def google_tool_search_support(model_id: str) -> bool | None:
+def google_tool_search_support(
+    model_id: str, supported_models: set[str]
+) -> bool | None:
     """Return Tool Retrieval support for a Gemini model id, or None."""
-    return True if model_id in TOOL_SEARCH_MODELS else None
+    return True if model_id in supported_models else None
 
 
 def main() -> None:
@@ -1373,8 +1394,9 @@ def main() -> None:
     models.sort(key=lambda x: x["model_id"])
     data["models"] = models
     # Apply Tool Retrieval support to existing and newly inserted rows.
+    tool_search_models = fetch_tool_search_models()
     for model in models:
-        tool_search = google_tool_search_support(model["model_id"])
+        tool_search = google_tool_search_support(model["model_id"], tool_search_models)
         if tool_search is not None:
             model["supports_tool_search"] = tool_search
             # The detail profile is master data in llmcapa._masters,
