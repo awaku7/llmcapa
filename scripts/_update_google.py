@@ -34,6 +34,7 @@ INSTALLED = (
 )
 SOURCE = "https://ai.google.dev/gemini-api/docs/pricing"
 MODEL_DETAILS_SOURCE = "https://ai.google.dev/gemini-api/docs/models"
+VIDEO_UNDERSTANDING_SOURCE = "https://ai.google.dev/gemini-api/docs/video-understanding"
 MODEL_INDEX_SOURCE = "https://aistudio.google.com/docs/models"
 PRICING_SOURCE = "https://aistudio.google.com/docs/pricing"
 GOOGLE_GEMINI_4_MODEL_SPECS = {
@@ -61,116 +62,6 @@ GOOGLE_GEMINI_LIVE_VIDEO_SPECS = {
         "input_formats": ["individual JPEG or PNG video frames"],
         "input_mime_types": ["image/jpeg", "image/png"],
         "max_input_fps": 1,
-    },
-}
-GOOGLE_GEMINI_4_INPUT_MODALITIES = ["text", "image", "video", "audio", "file"]
-_GOOGLE_GEMINI_4_VIDEO_MIME_TYPES = [
-    "video/x-flv",
-    "video/quicktime",
-    "video/mpeg",
-    "video/mpegs",
-    "video/mpg",
-    "video/mp4",
-    "video/webm",
-    "video/wmv",
-    "video/3gpp",
-]
-
-GOOGLE_GEMINI_AUDIO_MODEL_SPECS = {
-    "gemini-2.5-flash-native-audio-preview-12-2025": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-native-audio-preview-12-2025",
-        "input_modalities": ["text", "audio", "video"],
-        "output_modalities": ["text", "audio"],
-        "context_window": 131_072,
-        "max_output_tokens": 8_192,
-        "supports_streaming": True,
-        "supports_realtime": True,
-        "speech_understanding": True,
-        "supports_chat_completion": True,
-        "supports_function_calling": True,
-        "supports_json_mode": False,
-        "supports_reasoning": True,
-    },
-    "gemini-2.5-flash-preview-tts": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-preview-tts",
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "context_window": 8_192,
-        "max_output_tokens": 16_384,
-        "supports_streaming": None,
-        "supports_realtime": False,
-        "speech_understanding": False,
-    },
-    "gemini-2.5-pro-preview-tts": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro-preview-tts",
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "context_window": 8_192,
-        "max_output_tokens": 16_384,
-        "supports_streaming": None,
-        "supports_realtime": False,
-        "speech_understanding": False,
-    },
-    "gemini-3.5-transcribe": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe",
-        "input_modalities": ["audio"],
-        "output_modalities": ["text"],
-        # The official page describes a one-hour audio duration limit, not a
-        # token context/output limit. Keep those token values unknown.
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "supports_streaming": False,
-        "supports_realtime": False,
-    },
-    "gemini-3.5-transcribe-live": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe",
-        "input_modalities": ["audio"],
-        "output_modalities": ["text"],
-        # The live model documents duration/session limits rather than token
-        # limits; do not inherit the generic pricing-page defaults.
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "supports_streaming": True,
-        "supports_realtime": True,
-    },
-    "gemini-3.5-live-translate-preview": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-live-translate-preview",
-        "input_modalities": ["audio"],
-        "output_modalities": ["audio", "text"],
-        "context_window": 131_072,
-        "max_output_tokens": 65_536,
-        "supports_streaming": True,
-        "supports_realtime": True,
-    },
-    "gemini-3.1-flash-tts-preview": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-tts-preview",
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "context_window": 8_192,
-        "max_output_tokens": 16_384,
-        "supports_streaming": None,
-        "supports_realtime": False,
-        "speech_understanding": False,
-    },
-    "gemini-3.8-flash-tts": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash-tts",
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "context_window": 8_192,
-        "max_output_tokens": 16_384,
-        "supports_streaming": None,
-        "supports_realtime": False,
-        "speech_understanding": False,
-    },
-    "gemini-3.8-flash-lite-tts": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash-lite-tts",
-        "input_modalities": ["text"],
-        "output_modalities": ["audio"],
-        "context_window": 8_192,
-        "max_output_tokens": 16_384,
-        "supports_streaming": None,
-        "supports_realtime": False,
-        "speech_understanding": False,
     },
 }
 
@@ -928,9 +819,9 @@ def template_for(model_id: str) -> dict:
         )
     return {
         "display_name": display,
-        "input_modalities": (
-            list(GOOGLE_GEMINI_4_INPUT_MODALITIES) if gemini_4_spec else ["text"]
-        ),
+        # Modalities are populated from each model's official detail
+        # page (apply_model_metadata); the template only sets a default.
+        "input_modalities": ["text"],
         "output_modalities": ["text"],
         "supports_function_calling": True,
         "supports_json_mode": True,
@@ -953,13 +844,22 @@ def template_for(model_id: str) -> dict:
     }
 
 
-def apply_gemini4_metadata(model: dict) -> None:
+def apply_gemini4_metadata(
+    model: dict, video_mime_types: list[str] | None = None
+) -> None:
     """Apply the modality matrix from Google's current Gemini 4 model pages."""
     model_id = model.get("model_id", "")
     spec = GOOGLE_GEMINI_4_MODEL_SPECS.get(model_id)
     if not spec:
         return
 
+    # Modalities verified from the model's own detail page (or already
+    # carried in the record) win over the family template defaults.
+    preserved_modalities = {
+        field: deepcopy(model[field])
+        for field in ("input_modalities", "output_modalities")
+        if model.get(field)
+    }
     template = template_for(model_id)
     for field in (
         "input_modalities",
@@ -978,6 +878,7 @@ def apply_gemini4_metadata(model: dict) -> None:
         "max_output_tokens",
     ):
         model[field] = deepcopy(template[field])
+    model.update(preserved_modalities)
     model["context_window"] = 1_048_576
     model["supports_audio_input"] = True
     model["supports_audio_output"] = False
@@ -1004,7 +905,9 @@ def apply_gemini4_metadata(model: dict) -> None:
         "source_url": spec["source"],
         "status": "documented",
         "endpoints": {"understanding": True},
-        "input_mime_types": list(_GOOGLE_GEMINI_4_VIDEO_MIME_TYPES),
+        "input_mime_types": list(
+            video_mime_types or (model.get("video") or {}).get("input_mime_types") or []
+        ),
         "extra": {},
     }
     extra = model.get("extra") or {}
@@ -1050,9 +953,151 @@ def apply_google_gemini_live_video_metadata(model: dict) -> None:
     model["extra"] = extra
 
 
-def apply_google_gemini_audio_metadata(model: dict) -> None:
+def parse_audio_model_spec(
+    markdown: str, model_id: str, source: str
+) -> dict[str, Any] | None:
+    """Build a dedicated-audio spec from a model's official detail page.
+
+    Returns None unless the page verifies as the model's own page and the
+    model is a dedicated audio model: text-only input with audio-only
+    output and a supported Audio generation badge (text-to-speech),
+    audio-only input (transcription / live translation), or an audio
+    dialogue model (audio in and out, no image or file input). General
+    multimodal and music models are handled by the generic metadata and
+    the audio capability postprocess instead.
+    """
+    metadata = parse_model_metadata(markdown, model_id)
+    if metadata is None:
+        return None
+    inputs = metadata.get("input_modalities") or []
+    outputs = metadata.get("output_modalities") or []
+    if not inputs or not outputs:
+        return None
+    is_tts = (
+        inputs == ["text"]
+        and outputs == ["audio"]
+        and _documented_capability(markdown, "Audio generation") is True
+    )
+    is_audio_input = inputs == ["audio"]
+    is_dialogue = (
+        "audio" in inputs
+        and "audio" in outputs
+        and "image" not in inputs
+        and "file" not in inputs
+    )
+    if not (is_tts or is_audio_input or is_dialogue):
+        return None
+    realtime = _documented_capability(markdown, "Live API") is True
+    if realtime:
+        streaming: bool | None = True
+    elif inputs == ["audio"]:
+        streaming = False
+    else:
+        streaming = None
+    return {
+        "source": source,
+        "input_modalities": list(inputs),
+        "output_modalities": list(outputs),
+        # A verified page that publishes no token limits means the limits
+        # are undocumented (e.g. duration-based); do not inherit generic
+        # pricing-page defaults for them.
+        "context_window": metadata.get("context_window", 0),
+        "max_output_tokens": metadata.get("max_output_tokens", 0),
+        "supports_streaming": streaming,
+        "supports_realtime": realtime,
+        "supports_chat_completion": (
+            "text" in inputs
+            and "audio" in inputs
+            and "text" in outputs
+            and "audio" in outputs
+        ),
+        "supports_function_calling": metadata.get("supports_function_calling", False),
+        "supports_json_mode": metadata.get("supports_json_mode", False),
+        "supports_reasoning": metadata.get("supports_reasoning", False),
+    }
+
+
+def _fetch_audio_spec(fetcher, page_id: str) -> dict[str, Any] | None:
+    source = f"{MODEL_DETAILS_SOURCE}/{page_id}"
+    try:
+        markdown = google_docs_markdown(fetcher(source))
+    except (OSError, TimeoutError, ValueError, ssl.SSLError):
+        return None
+    return parse_audio_model_spec(markdown, page_id, source)
+
+
+def discover_audio_specs(
+    models: list[dict], *, fetcher=None
+) -> dict[str, dict[str, Any]]:
+    """Derive dedicated-audio specs from official model detail pages.
+
+    Candidates are picked from each record's documented modalities; every
+    candidate is then verified against its own detail page. A "-live"
+    variant shares its base model's page (the base page documents it) and
+    is always streaming and realtime, so it is always a candidate: a newly
+    inserted record still carries the template's text-only modalities and
+    its own page cannot supply metadata, so filtering on the record's
+    modalities first would skip the base-page fallback below.
+    """
+    fetch_page = fetcher or fetch
+    specs: dict[str, dict[str, Any]] = {}
+    for model in models:
+        model_id = model.get("model_id", "")
+        inputs = model.get("input_modalities") or []
+        outputs = model.get("output_modalities") or []
+        candidate = (
+            outputs == ["audio"]
+            or inputs == ["audio"]
+            or (
+                "audio" in inputs
+                and "audio" in outputs
+                and "image" not in inputs
+                and "file" not in inputs
+            )
+            or model_id.endswith("-live")
+        )
+        if not candidate:
+            continue
+        spec = _fetch_audio_spec(fetch_page, model_id)
+        if spec is None and model_id.endswith("-live"):
+            spec = _fetch_audio_spec(fetch_page, model_id[: -len("-live")])
+            if spec is not None:
+                spec = {
+                    **spec,
+                    "supports_streaming": True,
+                    "supports_realtime": True,
+                }
+        if spec is not None:
+            specs[model_id] = spec
+    return specs
+
+
+def parse_supported_video_mime_types(markdown: str) -> list[str]:
+    """Read the supported video MIME types from the official guide page."""
+    section = re.search(
+        r"##\s+Supported video formats(.*?)(?=\n##\s+|\Z)",
+        markdown,
+        re.DOTALL,
+    )
+    if not section:
+        return []
+    return re.findall(r"`(video/[^`]+)`", section.group(1))
+
+
+def fetch_supported_video_mime_types(*, fetcher=None) -> list[str]:
+    """Fetch the supported video MIME types from the official guide page."""
+    fetch_page = fetcher or fetch
+    try:
+        markdown = google_docs_markdown(fetch_page(VIDEO_UNDERSTANDING_SOURCE))
+    except (OSError, TimeoutError, ValueError, ssl.SSLError):
+        return []
+    return parse_supported_video_mime_types(markdown)
+
+
+def apply_google_gemini_audio_metadata(
+    model: dict, spec: dict[str, Any] | None
+) -> None:
     """Apply exact audio-model limits and data types from Google model cards."""
-    spec = GOOGLE_GEMINI_AUDIO_MODEL_SPECS.get(model.get("model_id", ""))
     if not spec:
         return
 
@@ -1311,9 +1356,13 @@ def main() -> None:
         m.setdefault("supports_responses_api", False)
         m.setdefault("supports_fim", False)
 
+    audio_specs = discover_audio_specs(models)
+    video_mime_types = fetch_supported_video_mime_types()
     for model in models:
-        apply_gemini4_metadata(model)
-        apply_google_gemini_audio_metadata(model)
+        apply_gemini4_metadata(model, video_mime_types)
+        apply_google_gemini_audio_metadata(
+            model, audio_specs.get(model.get("model_id", ""))
+        )
         apply_google_gemini_live_video_metadata(model)
 
     reconcile_computer_use(models)

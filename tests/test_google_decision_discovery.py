@@ -140,9 +140,7 @@ def test_discover_prices_from_current_google_markdown_page():
 """
     page_html = f"<noscript><pre>{escape(pricing_markdown)}</pre></noscript>"
 
-    assert updater.discover_prices(page_html) == {
-        "gemini-4-hydrogen": (1.5, 7.5, 0)
-    }
+    assert updater.discover_prices(page_html) == {"gemini-4-hydrogen": (1.5, 7.5, 0)}
 
 
 def test_google_model_token_limits_are_read_from_matching_model_pages():
@@ -191,10 +189,13 @@ def test_google_model_token_limit_parser_rejects_mismatched_model_and_unknown_li
 * **Output token limit** 65,536
 """
     assert updater.parse_model_token_limits(page, "gemini-3.7-flash") is None
-    assert updater.parse_model_token_limits(
-        "* Model code\n* `gemini-3.8-flash`\nNo token limits listed.",
-        "gemini-3.8-flash",
-    ) is None
+    assert (
+        updater.parse_model_token_limits(
+            "* Model code\n* `gemini-3.8-flash`\nNo token limits listed.",
+            "gemini-3.8-flash",
+        )
+        is None
+    )
     assert updater.template_for("gemini-undocumented-preview")["max_output_tokens"] == 0
 
 
@@ -229,8 +230,21 @@ def test_google_model_metadata_parser_extracts_modalities_and_explicit_badges():
 
 def test_gemini_4_hydrogen_metadata_matches_official_model_page():
     template = updater.template_for("gemini-4-hydrogen")
+    page = """* Model code
+* `gemini-4-hydrogen`
+* **Inputs** Text, Image, Video, Audio, and PDF
+* **Output** Text
+"""
+    metadata = updater.parse_model_metadata(page, "gemini-4-hydrogen")
 
-    assert template["input_modalities"] == ["text", "image", "video", "audio", "file"]
+    assert metadata is not None
+    assert metadata["input_modalities"] == [
+        "text",
+        "image",
+        "audio",
+        "video",
+        "file",
+    ]
     assert template["supports_vision"] is True
     assert template["supports_reasoning"] is True
     assert template["thinking_level_values"] == ["low", "medium", "high", "xhigh"]

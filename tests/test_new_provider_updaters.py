@@ -472,8 +472,6 @@ def test_google_gemini4_modalities_match_official_model_pages():
     for model_id, thinking_levels in expected_levels.items():
         template = updater.template_for(model_id)
         row = rows[model_id]
-        expected_modalities = {"text", "image", "audio", "video", "file"}
-        assert set(template["input_modalities"]) == expected_modalities
         assert template["thinking_level_values"] == thinking_levels
         assert set(row["input_modalities"]) == {
             "text",
@@ -490,27 +488,27 @@ def test_google_gemini4_modalities_match_official_model_pages():
 
 
 def test_google_audio_models_use_documented_modalities_and_token_limits():
-    updater = _load("update_google")
     path = ROOT / "src" / "llmcapa" / "data" / "google.json"
     rows = {row["model_id"]: row for row in _expanded_models(path)}
 
     for model_id in (
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-3.5-live-translate-preview",
         "gemini-3.5-transcribe",
         "gemini-3.5-transcribe-live",
-        "gemini-3.5-live-translate-preview",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.8-flash-tts",
     ):
-        row = json.loads(json.dumps(rows[model_id]))
-        updater.apply_google_gemini_audio_metadata(row)
-        expected = updater.GOOGLE_GEMINI_AUDIO_MODEL_SPECS[model_id]
-        assert row["input_modalities"] == expected["input_modalities"]
-        assert row["output_modalities"] == expected["output_modalities"]
-        assert row["context_window"] == expected["context_window"]
-        assert row["max_output_tokens"] == expected["max_output_tokens"]
-        assert row["supports_audio_input"] is True
-        assert row["supports_audio_output"] == (
-            "audio" in expected["output_modalities"]
+        row = rows[model_id]
+        assert row["audio"]["status"] == "documented"
+        assert row["audio"]["source_url"].startswith(
+            "https://ai.google.dev/gemini-api/docs/models/"
         )
-        assert row["audio"]["source_url"] == expected["source"]
+        assert row["supports_audio_input"] == ("audio" in row["input_modalities"])
+        assert row["supports_audio_output"] == ("audio" in row["output_modalities"])
 
     transcribe = rows["gemini-3.5-transcribe"]
     assert transcribe["input_modalities"] == ["audio"]
@@ -518,7 +516,7 @@ def test_google_audio_models_use_documented_modalities_and_token_limits():
     assert transcribe["max_output_tokens"] == 0
     live_translate = rows["gemini-3.5-live-translate-preview"]
     assert live_translate["input_modalities"] == ["audio"]
-    assert live_translate["output_modalities"] == ["audio", "text"]
+    assert live_translate["output_modalities"] == ["text", "audio"]
     assert live_translate["context_window"] == 131_072
     assert live_translate["max_output_tokens"] == 65_536
 
