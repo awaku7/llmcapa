@@ -326,6 +326,111 @@ def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
 
 
+def test_sarashina_capability_flags_require_explicit_statements() -> None:
+    # The documented negative statements yield False.
+    pages = _fixture_pages()
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    translate = models["sarashina3.2-translate"]
+    assert translate["supports_streaming"] is False
+    assert translate["extra"]["streaming_supported"] is False
+    assert translate["extra"]["same_source_and_target_language_allowed"] is False
+    assert translate["extra"]["model_parameter_required"] is False
+    asr = models["sarashina3.2-asr"]
+    assert asr["supports_streaming"] is False
+    assert asr["extra"]["streaming_supported"] is False
+
+    # Removing the translate streaming disclaimer must fail closed,
+    # not silently become True.
+    pages = _fixture_pages()
+    pages["translate"] = pages["translate"].replace(
+        "注意 本モデルはストリーム形式のレスポンスは非対応です。", ""
+    )
+    with pytest.raises(ValueError, match="streaming"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+    # An explicit affirmative streaming statement yields True.
+    pages = _fixture_pages()
+    pages["translate"] = pages["translate"].replace(
+        "ストリーム形式のレスポンスは非対応です",
+        "ストリーム形式のレスポンスに対応しています",
+    )
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    assert models["sarashina3.2-translate"]["supports_streaming"] is True
+
+    # Removing the ASR streaming disclaimer must fail closed too.
+    pages = _fixture_pages()
+    pages["speech_recognition"] = pages["speech_recognition"].replace(
+        "注意 本APIはストリーム形式のレスポンスには非対応です。", ""
+    )
+    with pytest.raises(ValueError, match="streaming"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+    # An explicit affirmative ASR streaming statement yields True.
+    pages = _fixture_pages()
+    pages["speech_recognition"] = pages["speech_recognition"].replace(
+        "ストリーム形式のレスポンスには非対応です",
+        "ストリーム形式のレスポンスには対応しています",
+    )
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    assert models["sarashina3.2-asr"]["supports_streaming"] is True
+
+    # Removing the same-language restriction must fail closed,
+    # not silently become allowed.
+    pages = _fixture_pages()
+    pages["translate"] = pages["translate"].replace(
+        "言語指定のルール source_lang と target_lang に同一の言語を指定した場合も "
+        "400 Bad Request を返却します。",
+        "",
+    )
+    with pytest.raises(ValueError, match="same-language"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+    # An explicit statement that the same language may be specified
+    # yields True.
+    pages = _fixture_pages()
+    pages["translate"] = pages["translate"].replace(
+        "同一の言語を指定した場合も 400 Bad Request を返却します。",
+        "同一の言語を指定できます。",
+    )
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    assert (
+        models["sarashina3.2-translate"]["extra"][
+            "same_source_and_target_language_allowed"
+        ]
+        is True
+    )
+
+    # Removing the model-parameter statement must fail closed too.
+    pages = _fixture_pages()
+    pages["translate"] = pages["translate"].replace("モデルの指定は不要です", "")
+    with pytest.raises(ValueError, match="model-parameter"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+
+def test_sarashina_derived_fields_require_explicit_statements() -> None:
+    # Removing the embedding distance-metric statement must fail closed,
+    # not silently publish an empty metric list.
+    pages = _fixture_pages()
+    pages["embedding"] = pages["embedding"].replace(
+        "類似度計算にはコサイン類似度を使用してください。", ""
+    )
+    with pytest.raises(ValueError, match="distance metric"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+    # Removing the TTS counting-unit statement must fail closed,
+    # not silently publish "characters".
+    pages = _fixture_pages()
+    pages["speech_synthesis"] = pages["speech_synthesis"].replace(
+        "全角・半角に関わらず、Unicode コードポイント単位でカウントします。", ""
+    )
+    with pytest.raises(ValueError, match="counting unit"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+
 def test_sarashina_fetch_reads_rendered_page_text(monkeypatch) -> None:
     url = "https://docs.sarashina.ai/models"
     calls = []

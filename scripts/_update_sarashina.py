@@ -273,6 +273,72 @@ def _parse_normalized(text: str) -> bool:
     )
 
 
+def _parse_distance_metrics(text: str) -> list[str]:
+    """Distance metrics, only from an explicit statement in the docs.
+
+    Absence of the cosine statement is not evidence that no metric is
+    documented: fail closed instead of publishing an empty list.
+    """
+    if "コサイン類似度" in text:
+        return ["cosine"]
+    raise ValueError("sarashina embeddings page has no explicit distance metric")
+
+
+def _parse_streaming_supported(text: str, page: str) -> bool:
+    """Streaming support, only from an explicit statement in the docs.
+
+    Absence of the negative disclaimer is not evidence of support: if
+    neither statement is present, fail closed instead of guessing True.
+    """
+    if (
+        "ストリーム形式のレスポンスは非対応" in text
+        or "ストリーム形式のレスポンスには非対応" in text
+    ):
+        return False
+    if (
+        "ストリーム形式のレスポンスに対応しています" in text
+        or "ストリーム形式のレスポンスには対応しています" in text
+        or "ストリーム形式のレスポンスに対応します" in text
+        or "ストリーム形式のレスポンスには対応します" in text
+    ):
+        return True
+    raise ValueError(f"sarashina {page} page has no explicit streaming statement")
+
+
+def _parse_same_language_allowed(text: str) -> bool:
+    """Same source/target language, only from an explicit statement.
+
+    Absence of the restriction is not evidence that the combination is
+    allowed: if neither statement is present, fail closed.
+    """
+    if re.search(
+        r"同一の言語を指定した場合[^。]{0,60}(?:400|エラー|できません|不可)", text
+    ):
+        return False
+    if (
+        "同一の言語を指定できます" in text
+        or "同一の言語を指定することもできます" in text
+        or "同一の言語も指定できます" in text
+    ):
+        return True
+    raise ValueError("sarashina translate page has no explicit same-language statement")
+
+
+def _parse_model_parameter_required(text: str) -> bool:
+    """Whether a model parameter is required, from an explicit statement.
+
+    Absence of the not-required statement is not evidence that the
+    parameter is required: if neither statement is present, fail closed.
+    """
+    if "モデルの指定は不要" in text:
+        return False
+    if "モデルの指定が必要" in text or "モデルの指定は必須" in text:
+        return True
+    raise ValueError(
+        "sarashina translate page has no explicit model-parameter statement"
+    )
+
+
 def _parse_embedding_page(text: str) -> dict:
     dimensions = re.search(r"(\d[\d,]*)\s*次元", text)
     max_input = re.search(r"([\d,]+)トークンまで入力可能", text)
@@ -283,7 +349,7 @@ def _parse_embedding_page(text: str) -> dict:
         "dimensions": _number(dimensions.group(1)),
         "max_input_tokens": _number(max_input.group(1)),
         "normalized": _parse_normalized(text),
-        "distance_metrics": ["cosine"] if "コサイン類似度" in text else [],
+        "distance_metrics": _parse_distance_metrics(text),
     }
 
 
@@ -319,10 +385,25 @@ def _parse_translate_page(text: str) -> dict:
         "input_limit": _number(input_limit.group(1)),
         "source_languages": _languages(text, "翻訳前"),
         "target_languages": _languages(text, "翻訳後"),
-        "same_language_allowed": "同一の言語を指定した場合" not in text,
-        "model_parameter_required": "モデルの指定は不要です" not in text,
-        "streaming_supported": "ストリーム形式のレスポンスは非対応" not in text,
+        "same_language_allowed": _parse_same_language_allowed(text),
+        "model_parameter_required": _parse_model_parameter_required(text),
+        "streaming_supported": _parse_streaming_supported(text, "translate"),
     }
+
+
+def _parse_input_limit_unit(text: str) -> str:
+    """TTS input counting unit, only from an explicit statement in the docs.
+
+    Absence of the code-point statement is not evidence that the input
+    is counted in characters: if neither statement is present, fail closed.
+    """
+    if "コードポイント単位でカウント" in text:
+        return "unicode_code_points"
+    if "文字単位でカウント" in text or "文字としてカウント" in text:
+        return "characters"
+    raise ValueError(
+        "sarashina speech-synthesis page has no explicit input counting unit"
+    )
 
 
 def _parse_tts_page(text: str) -> dict:
@@ -351,11 +432,7 @@ def _parse_tts_page(text: str) -> dict:
         "speed_range": [float(speed.group(1)), float(speed.group(2))],
         "input_min": int(input_range.group(1)),
         "input_limit": int(input_range.group(2)),
-        "input_limit_unit": (
-            "unicode_code_points"
-            if "コードポイント単位でカウント" in text
-            else "characters"
-        ),
+        "input_limit_unit": _parse_input_limit_unit(text),
     }
 
 
@@ -377,7 +454,7 @@ def _parse_asr_page(text: str) -> dict:
         "min_duration_seconds": float(duration.group(1)),
         "max_duration_seconds": float(duration.group(2)),
         "channels": int(channels.group(1)) if channels else None,
-        "streaming_supported": "ストリーム形式のレスポンスには非対応" not in text,
+        "streaming_supported": _parse_streaming_supported(text, "speech-recognition"),
     }
 
 
