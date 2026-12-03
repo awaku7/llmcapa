@@ -299,6 +299,33 @@ def test_sarashina_updater_fails_closed_when_docs_disagree() -> None:
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
 
 
+def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
+    # The documented negative statement yields False.
+    pages = _fixture_pages()
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    assert models["sarashina3-embedding"]["embedding"]["normalized"] is False
+
+    # An explicit affirmative statement yields True.
+    pages = _fixture_pages()
+    pages["embedding"] = pages["embedding"].replace(
+        "出力されるベクトルは正規化されていません（ノルムは 1 ではありません）。",
+        "出力されるベクトルは正規化されています（ノルムは 1 です）。",
+    )
+    catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+    models = {model["model_id"]: model for model in catalog["models"]}
+    assert models["sarashina3-embedding"]["embedding"]["normalized"] is True
+
+    # No statement at all must fail closed, not silently become True.
+    pages = _fixture_pages()
+    pages["embedding"] = pages["embedding"].replace(
+        "出力されるベクトルは正規化されていません（ノルムは 1 ではありません）。\n",
+        "",
+    )
+    with pytest.raises(ValueError, match="normalization"):
+        _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+
 def test_sarashina_fetch_reads_rendered_page_text(monkeypatch) -> None:
     url = "https://docs.sarashina.ai/models"
     calls = []

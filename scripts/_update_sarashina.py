@@ -258,6 +258,21 @@ def _parse_chat_page(text: str) -> dict:
     }
 
 
+def _parse_normalized(text: str) -> bool:
+    """Embedding normalization, only from an explicit statement in the docs.
+
+    Absence of the negative statement is not evidence of normalization:
+    if neither statement is present, fail closed instead of guessing True.
+    """
+    if "正規化されていません" in text:
+        return False
+    if "正規化されています" in text:
+        return True
+    raise ValueError(
+        "sarashina embeddings page has no explicit normalization statement"
+    )
+
+
 def _parse_embedding_page(text: str) -> dict:
     dimensions = re.search(r"(\d[\d,]*)\s*次元", text)
     max_input = re.search(r"([\d,]+)トークンまで入力可能", text)
@@ -267,7 +282,7 @@ def _parse_embedding_page(text: str) -> dict:
         **_parse_reference_page(text),
         "dimensions": _number(dimensions.group(1)),
         "max_input_tokens": _number(max_input.group(1)),
-        "normalized": "正規化されていません" not in text,
+        "normalized": _parse_normalized(text),
         "distance_metrics": ["cosine"] if "コサイン類似度" in text else [],
     }
 
