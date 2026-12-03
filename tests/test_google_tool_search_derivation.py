@@ -50,6 +50,14 @@ def test_parse_tool_search_models_reads_the_official_list() -> None:
     )
 
 
+def test_parse_tool_search_models_accepts_google_heading_id_attributes() -> None:
+    markdown = TOOL_RETRIEVAL_MARKDOWN.replace(
+        "## Supported models",
+        '## Supported models  {% id="supported-models" %}',
+    )
+    assert _update_google.parse_tool_search_models(markdown) == OFFICIAL_MODELS
+
+
 def test_parse_tool_search_models_fails_closed() -> None:
     with pytest.raises(ValueError, match="Supported models"):
         _update_google.parse_tool_search_models("# Tool retrieval\n\nNo list.\n")

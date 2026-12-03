@@ -1216,7 +1216,8 @@ def parse_tool_search_models(markdown: str) -> set[str]:
     Interactions API.
     """
     match = re.search(
-        r"^##\s+Supported models\s*$\n(.*?)(?=^##\s+|\Z)",
+        r'^##[ \t]+Supported models(?:[ \t]+\{%\s*id="[^"\n]+"\s*%\})?[ \t]*\r?\n'
+        r"(.*?)(?=^##[ \t]+|\Z)",
         markdown,
         flags=re.MULTILINE | re.DOTALL,
     )

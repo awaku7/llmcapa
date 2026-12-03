@@ -77,6 +77,7 @@ _SSR_PRESERVE_FIELDS = (
     "spatial",
     "azure_type",
     "regions",
+    "aliases",
 )
 
 
@@ -87,6 +88,19 @@ def _preserve_curated_fields(
     for field in _SSR_PRESERVE_FIELDS:
         if field in previous and (prefer_previous or field not in entry):
             entry[field] = previous[field]
+    previous_extra = previous.get("extra")
+    upstream_provider = (
+        previous_extra.get("upstream_provider")
+        if isinstance(previous_extra, dict)
+        else None
+    )
+    if isinstance(upstream_provider, str) and upstream_provider:
+        current_extra = entry.get("extra")
+        if not isinstance(current_extra, dict):
+            current_extra = {}
+            entry["extra"] = current_extra
+        if prefer_previous or not current_extra.get("upstream_provider"):
+            current_extra["upstream_provider"] = upstream_provider
 
 
 def _retain_unlisted_catalog_rows(

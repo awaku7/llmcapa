@@ -217,6 +217,28 @@ def test_azure_foundry_ssr_cards_keep_existing_curated_metadata():
     assert refreshed["image"] == previous["image"]
 
 
+def test_azure_foundry_ssr_cards_preserve_upstream_publisher_and_aliases():
+    updater = _script_module("_update_azure_foundry")
+    previous = {
+        "provider": "azure-foundry",
+        "model_id": "claude-opus-4-8",
+        "aliases": ["anthropic/claude-opus-4-8", "azure-foundry/claude-opus-4-8"],
+        "extra": {"upstream_provider": "anthropic"},
+    }
+    refreshed = {
+        "provider": "azure-foundry",
+        "model_id": "claude-opus-4-8",
+        "aliases": [],
+        "extra": {},
+    }
+
+    updater._preserve_curated_fields(refreshed, previous, prefer_previous=True)
+    updater.set_azure_foundry_host_provider(refreshed)
+
+    assert refreshed["extra"]["upstream_provider"] == "anthropic"
+    assert "anthropic/claude-opus-4-8" in refreshed["aliases"]
+
+
 def test_azure_foundry_retains_models_missing_from_live_catalog():
     updater = _script_module("_update_azure_foundry")
     previous = {

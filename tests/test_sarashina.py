@@ -16,6 +16,7 @@ import llmcapa
 
 CURRENT_MODELS = {
     "sarashina3.2-mini-thinking",
+    "sarashina3.2v-nano-thinking",
     "sarashina3-nano",
     "sarashina3-guard",
     "sarashina3-embedding",
@@ -65,6 +66,15 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert thinking.supports_function_calling is True
     assert thinking.extra["reasoning_effort_values"] == ["low", "medium", "high"]
     assert thinking.extra["requests_per_minute"] == 30
+
+    vision_thinking = llmcapa.get("sarashina3.2v-nano-thinking", provider="sarashina")
+    assert vision_thinking.context_window == 32_000
+    assert vision_thinking.max_output_tokens == 32_768
+    assert vision_thinking.input_modalities == ["text", "image"]
+    assert vision_thinking.supports_vision is True
+    assert vision_thinking.supports_reasoning is True
+    assert vision_thinking.supports_reasoning_effort is True
+    assert vision_thinking.extra["requests_per_minute"] == 6
 
     embedding = llmcapa.get("sarashina3-embedding", provider="sarashina")
     assert embedding.embedding.dimensions == 1_536
@@ -128,6 +138,7 @@ def _fixture_pages() -> dict[str, str]:
 モデル一覧 Sarashina API が提供する Sarashina3 シリーズのガイドです。
 モデル名 主要な用途・特徴 コンテキスト長 / 入力上限
 Sarashina3.2 mini thinking 思考モデル。複雑な推論タスクに対応 128k トークン
+Sarashina3.2v nano thinking 画像を読み取れる高速・軽量な思考マルチモーダルモデル 32k トークン
 Sarashina3 nano 高速・軽量な対話・抽出モデル 128k トークン
 Sarashina3 guard 入力テキストの安全性を判定するモデレーション専用モデル 64k トークン
 Sarashina3 embedding 日本語の文脈理解に特化したベクトル化モデル 8,000 トークン
@@ -137,6 +148,7 @@ Sarashina3.2 TTS 音声合成モデル 700 文字
 Sarashina3.2 ASR 音声認識モデル 60 秒
 対話・生成モデル
 Sarashina3.2 mini thinking 思考（Thinking）プロセスを経て応答を生成する思考モデルです。
+Sarashina3.2v nano thinking 画像とテキストを入力として受け取り、テキストを出力する思考モデルです。
 Sarashina3 nano 高速・軽量な対話モデルです。
 タスク特化型モデル
 Sarashina3 guard 入力テキストの安全性を判定するモデレーション専用モデルです。
@@ -158,11 +170,11 @@ Sarashina3.2 ASR 日本語音声を入力としてテキストへ変換するモ
         "introduction": "Bearer <redacted> key authentication",
         "chat": """
 エンドポイント POST https://api.sarashina.ai/v1/chat/completions
-サポートモデル sarashina3.2-mini-thinking sarashina3-nano sarashina3-guard
+サポートモデル sarashina3.2-mini-thinking sarashina3.2v-nano-thinking（画像入力に対応） sarashina3-nano sarashina3-guard
 リクエストパラメータ
 max_completion_tokens integer 8000 / 32768 – 思考モデルでは 1から32768、それ以外のモデルでは 1から8000 の範囲の値を指定してください。
 reasoning_effort string – – 思考モデルで思考レベルを制御します。 low , medium , high のいずれかを指定してください。
-※現時点で提供している思考モデルは sarashina3.2-mini-thinking のみです。
+※現時点で提供している思考モデルは sarashina3.2-mini-thinking と sarashina3.2v-nano-thinking です。
 Response Format オブジェクト type string ✅ 出力形式。 "text" , "json_object" , "json_schema" のいずれか（デフォルトは "text" ）
 """,
         "embedding": """
@@ -204,6 +216,7 @@ response_format string json – レスポンス形式。 json 、 text 、 verbo
 レート制限 制限値 モデルごとの制限値
 モデル 1分あたりの最大リクエスト数（RPM）
 sarashina3.2-mini-thinking 30
+sarashina3.2v-nano-thinking 6
 sarashina3-nano 60
 sarashina3-guard 6
 sarashina3-embedding 60
@@ -324,6 +337,29 @@ def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
     )
     with pytest.raises(ValueError, match="normalization"):
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
+
+
+def test_sarashina_translate_language_parser_accepts_tight_japanese_punctuation() -> None:
+    assert _update_sarashina._languages(
+        "翻訳前の文章の言語を指定します。ja（日本語）または en（英語）",
+        "翻訳前",
+    ) == ["ja", "en"]
+
+
+def test_sarashina_asr_parser_accepts_tight_colon_spacing() -> None:
+    page = """
+エンドポイント POST https://api.sarashina.ai/v1/audio/transcriptions
+サポートモデル sarashina3.2-asr
+形式: RIFF/WAVE（WAV） チャンネル: モノラル（1ch）
+サンプリングレート: 16,000 Hz 長さ: 0.1秒以上60秒以下
+response_format string json – レスポンス形式。json、text、verbose_json のいずれかを指定します。
+本APIはストリーム形式のレスポンスには非対応です。
+"""
+    parsed = _update_sarashina._parse_asr_page(_update_sarashina._page_text(page))
+    assert parsed["sample_rate_hz"] == 16_000
+    assert parsed["min_duration_seconds"] == 0.1
+    assert parsed["max_duration_seconds"] == 60.0
+    assert parsed["channels"] == 1
 
 
 def test_sarashina_capability_flags_require_explicit_statements() -> None:

@@ -234,7 +234,8 @@ def _parse_reference_page(text: str) -> dict:
 
 def _parse_chat_page(text: str) -> dict:
     reference = _parse_reference_page(text)
-    thinking = re.search(r"提供している思考モデルは (sarashina[0-9a-z.\-]+) のみ", text)
+    thinking = re.search(r"提供している思考モデルは\s*(.*?)\s*(?:のみ|です)", text)
+    thinking_ids = _model_ids_in(thinking.group(1)) if thinking is not None else []
     ranges = re.search(
         r"思考モデルでは 1から([\d,]+)、それ以外のモデルでは 1から([\d,]+)", text
     )
@@ -244,11 +245,22 @@ def _parse_chat_page(text: str) -> dict:
         text,
     )
     formats = re.search(r"出力形式。\s*((?:\"[a-z_]+\"\s*,\s*)*\"[a-z_]+\")", text)
-    if thinking is None or ranges is None or effort is None or formats is None:
+    if not thinking_ids or ranges is None or effort is None or formats is None:
         raise ValueError("sarashina chat page is missing expected details")
+    vision_models = [
+        model_id
+        for model_id in reference["models"]
+        if re.search(
+            rf"{re.escape(model_id)}[（(]画像入力に対応", text
+        )
+    ]
     return {
         **reference,
-        "thinking_id": thinking.group(1),
+        # Keep the first id under the legacy singular key for consumers of
+        # older parser results, while retaining the complete current list.
+        "thinking_id": thinking_ids[0],
+        "thinking_ids": thinking_ids,
+        "vision_models": vision_models,
         "max_output_thinking": _number(ranges.group(1)),
         "max_output_standard": _number(ranges.group(2)),
         "reasoning_effort_values": [
@@ -367,8 +379,9 @@ def _parse_rerank_page(text: str) -> dict:
 
 def _languages(text: str, label: str) -> list[str]:
     match = re.search(
-        label + r"の文章の言語を指定します。\s*"
-        r"([a-z]{2}) （[^）]*）または ([a-z]{2}) （",
+        label
+        + r"の文章の言語を指定します。\s*"
+        r"([a-z]{2})\s*（[^）]*）\s*または\s*([a-z]{2})\s*（",
         text,
     )
     if match is None:
@@ -442,8 +455,8 @@ def _parse_asr_page(text: str) -> dict:
         r"((?:json|text|verbose_json)(?:\s*、\s*(?:json|text|verbose_json))*)",
         text,
     )
-    sample_rate = re.search(r"サンプリングレート : ([\d,]+) Hz", text)
-    duration = re.search(r"長さ : ([\d.]+)秒以上([\d.]+)秒以下", text)
+    sample_rate = re.search(r"サンプリングレート\s*[:：]\s*([\d,]+)\s*Hz", text)
+    duration = re.search(r"長さ\s*[:：]\s*([\d.]+)秒以上\s*([\d.]+)秒以下", text)
     channels = re.search(r"（(\d)ch）", text)
     if formats is None or sample_rate is None or duration is None:
         raise ValueError("sarashina speech-recognition page is missing details")
@@ -490,8 +503,11 @@ def parse_docs(pages: dict[str, str]) -> dict:
             f"rate limits {sorted(roster)} vs API pages {sorted(classes)}"
         )
     chat = references["chat"]
-    if chat["thinking_id"] not in chat["models"]:
-        raise ValueError("sarashina thinking model is not a chat model")
+    thinking_ids = chat.get("thinking_ids", [chat["thinking_id"]])
+    if not thinking_ids or not set(thinking_ids) <= set(chat["models"]):
+        raise ValueError("sarashina thinking models are not all chat models")
+    if not set(chat.get("vision_models", ())) <= set(chat["models"]):
+        raise ValueError("sarashina vision models are not all chat models")
     # The guard (moderation-only) model is identified only by an
     # explicit moderation statement in its detail section. Absence of
     # that statement is not evidence that every chat model is
@@ -592,6 +608,7 @@ def _base_model(
     supports_json_mode: bool | None = False,
     supports_json_schema: bool | None = False,
     supports_reasoning: bool | None = False,
+    supports_vision: bool = False,
     rpm: int | None = None,
     extra: dict | None = None,
     embedding: dict | None = None,
@@ -623,7 +640,7 @@ def _base_model(
         "supports_json_mode": supports_json_mode,
         "supports_json_schema": supports_json_schema,
         "supports_streaming": supports_streaming,
-        "supports_vision": False,
+        "supports_vision": supports_vision,
         "supports_reasoning": supports_reasoning,
         "supports_chat_completion": supports_chat_completion,
         "supports_responses_api": False,
@@ -654,7 +671,8 @@ def _sources(docs: dict, *page_names: str) -> list[str]:
 
 def _chat_model(docs: dict, model_id: str, checked_at: str) -> dict:
     chat = docs["references"]["chat"]
-    thinking = model_id == chat["thinking_id"]
+    thinking = model_id in chat.get("thinking_ids", [chat["thinking_id"]])
+    vision = model_id in chat.get("vision_models", [])
     guard = model_id == docs["guard_id"]
     max_output = (
         chat["max_output_thinking"] if thinking else chat["max_output_standard"]
@@ -678,7 +696,7 @@ def _chat_model(docs: dict, model_id: str, checked_at: str) -> dict:
         display_name=docs["displays"][model_id],
         context_window=docs["limits"][model_id][0],
         max_output_tokens=max_output,
-        input_modalities=["text"],
+        input_modalities=["text", "image"] if vision else ["text"],
         output_modalities=["text"],
         endpoint=_endpoint(chat["path"], PROTOCOLS["chat"], DOCS["chat"]),
         source_pages=_sources(docs, "chat"),
@@ -687,6 +705,7 @@ def _chat_model(docs: dict, model_id: str, checked_at: str) -> dict:
         supports_streaming=True,
         supports_reasoning=thinking,
         supports_reasoning_effort=thinking,
+        supports_vision=vision,
         supports_function_calling=not guard,
         supports_json_mode=None if guard else True,
         supports_json_schema=None if guard else True,
