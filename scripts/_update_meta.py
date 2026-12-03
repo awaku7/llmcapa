@@ -44,10 +44,7 @@ STANDARD = {"input": 1.25, "output": 4.25, "cached_input": 0.15}
 CONTRIBUTOR = {"input": 0.10, "output": 0.20, "cached_input": 0.002}
 WONDER_STANDARD = {"input": 4.0, "output": 20.0, "cached_input": 0.20}
 
-# Meta's reasoning documentation lists these values for Muse Spark 1.3.
-# ``none`` is rejected by Muse Spark, and ``max`` is available only on the
-# Standard-tier Muse Spark 1.3 model (not on the Contributor tier).
-SPARK_13_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"]
+OFFICIAL_REASONING = "https://dev.meta.ai/docs/reasoning"
 
 BASE_URL = "https://api.meta.ai/v1"
 
@@ -255,7 +252,73 @@ def parse_image_generation_page(text: str) -> dict:
     return result
 
 
-def spark_row(*, model_id: str, display: str, tier: str, table: dict) -> dict:
+_EFFORT_TOKEN = re.compile(r'"(none|minimal|low|medium|high|xhigh|max)"')
+_MODEL_ID_TOKEN = re.compile(r"muse-[a-z]+-[0-9.]+(?:-contributor)?")
+
+
+def parse_reasoning_efforts(text: str) -> dict:
+    """Parse the official reasoning page's reasoning_effort table.
+
+    Returns {"values": [...], "max_models": {...}, "max_excluded": {...}}:
+    the base values every Muse reasoning model accepts (in the page's
+    order, without values the page says are not supported), plus the
+    models the page names as supporting "max" and the variants it
+    excludes from "max".
+    """
+    normalized = re.sub(r"\s+", " ", text)
+    start = normalized.find("choose depth")
+    if start < 0:
+        raise ValueError("Meta reasoning page has no reasoning_effort table")
+    end = normalized.find("Higher effort means more reasoning", start)
+    region = normalized[start : end if end > start else len(normalized)]
+    tokens: list[tuple[str, int, int]] = []
+    seen: set[str] = set()
+    for match in _EFFORT_TOKEN.finditer(region):
+        if match.group(1) not in seen:
+            seen.add(match.group(1))
+            tokens.append((match.group(1), match.start(), match.end()))
+    if not tokens:
+        raise ValueError("Meta reasoning page lists no reasoning_effort values")
+    values: list[str] = []
+    max_models: set[str] = set()
+    max_excluded: set[str] = set()
+    for index, (value, _start, token_end) in enumerate(tokens):
+        segment_end = tokens[index + 1][1] if index + 1 < len(tokens) else len(region)
+        segment = region[token_end:segment_end]
+        if "not supported" in segment.casefold():
+            continue
+        if value == "max":
+            supported = segment.split("not available with")[0]
+            max_models = set(_MODEL_ID_TOKEN.findall(supported))
+            if "not available with" in segment:
+                max_excluded = set(
+                    _MODEL_ID_TOKEN.findall(segment.split("not available with")[1])
+                )
+            if not max_models:
+                raise ValueError(
+                    "Meta reasoning page does not name the models supporting max"
+                )
+            continue
+        values.append(value)
+    if not values:
+        raise ValueError("Meta reasoning page lists no supported effort values")
+    return {"values": values, "max_models": max_models, "max_excluded": max_excluded}
+
+
+def reasoning_effort_values(reasoning: dict, model_id: str) -> list[str]:
+    """The documented reasoning_effort values for one model."""
+    values = list(reasoning["values"])
+    if (
+        model_id in reasoning["max_models"]
+        and model_id not in reasoning["max_excluded"]
+    ):
+        values.append("max")
+    return values
+
+
+def spark_row(
+    *, model_id: str, display: str, tier: str, table: dict, reasoning: dict
+) -> dict:
     pricing = STANDARD if tier == "standard" else CONTRIBUTOR
     row = {
         "provider": "meta",
@@ -304,10 +367,7 @@ def spark_row(*, model_id: str, display: str, tier: str, table: dict) -> dict:
             ],
         },
     }
-    if model_id.startswith("muse-spark-"):
-        row["reasoning_effort_values"] = list(SPARK_13_REASONING_EFFORTS)
-        if model_id == "muse-spark-1.3" and tier == "standard":
-            row["reasoning_effort_values"].append("max")
+    row["reasoning_effort_values"] = reasoning_effort_values(reasoning, model_id)
     computer_use = meta_computer_use_capability(model_id)
     if computer_use is not None:
         row["computer_use"] = computer_use
@@ -324,6 +384,7 @@ def build() -> tuple[list[dict], dict]:
         pricing_status, pricing_text = _visit(page, OFFICIAL_PRICING)
         image_status, image_text = _visit(page, OFFICIAL_IMAGE_GENERATION)
         _, glimmer_text = _visit(page, OFFICIAL_GLIMMER)
+        reasoning_status, reasoning_text = _visit(page, OFFICIAL_REASONING)
         browser.close()
 
     models_lower = models_text.casefold()
@@ -340,6 +401,15 @@ def build() -> tuple[list[dict], dict]:
         raise RuntimeError(
             "official Meta pricing page did not render current token rates"
         )
+
+    if reasoning_status != 200:
+        raise RuntimeError("official Meta reasoning page did not render")
+    try:
+        reasoning = parse_reasoning_efforts(reasoning_text)
+    except ValueError as exc:
+        raise RuntimeError(
+            "official Meta reasoning page did not render the effort table"
+        ) from exc
 
     table = parse_models_page(models_text)
     prices = parse_pricing(pricing_text)
@@ -370,7 +440,11 @@ def build() -> tuple[list[dict], dict]:
     ]
     for mid, display, tier in specs:
         row = spark_row(
-            model_id=mid, display=display, tier=tier, table=table.get(mid, {})
+            model_id=mid,
+            display=display,
+            tier=tier,
+            table=table.get(mid, {}),
+            reasoning=reasoning,
         )
         # Refresh pricing from the live page (falls back to constants above).
         live = std if tier == "standard" else con
@@ -387,6 +461,7 @@ def build() -> tuple[list[dict], dict]:
         display="Meta: Muse Wonder 1.0",
         tier="standard",
         table=table.get("muse-wonder-1.0", {}),
+        reasoning=reasoning,
     )
     wonder["pricing"] = {
         "input_per_1m": wonder_prices["input"],
@@ -395,14 +470,6 @@ def build() -> tuple[list[dict], dict]:
     }
     wonder["extra"]["cached_input_per_1m"] = wonder_prices["cached_input"]
     wonder["extra"]["preview"] = True
-    wonder["reasoning_effort_values"] = [
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-    ]
     models.append(wonder)
 
     # Muse Glimmer 30B: Apache 2.0 open weights for local agents (no API pricing).
