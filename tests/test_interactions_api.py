@@ -11,8 +11,8 @@ from llmcapa import Capability, Feature
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import _update_google as google_updater  # noqa: E402
-import _update_vertex_ai as vertex_updater  # noqa: E402
+import _update_google as google_updater
+import _update_vertex_ai as vertex_updater
 
 
 def test_interactions_api_feature_is_tri_state_and_serializable() -> None:
@@ -47,8 +47,14 @@ def test_google_interactions_api_status_uses_official_model_list() -> None:
 
     rows = [{"model_id": "gemini-4-carbon"}, {"model_id": "gemini-3.5-flash"}]
     for row in rows:
-        google_updater.apply_google_interactions_api(row)
+        google_updater.apply_google_interactions_api(row, {"gemini-4-carbon"})
     assert [row["supports_interactions_api"] for row in rows] == [True, False]
+
+    # Dropped from Google's official table since the hand-written list was
+    # compiled: the derived list no longer marks them as supported.
+    for model_id in ("gemini-4-argon", "gemini-2.5-pro", "gemini-2.5-flash"):
+        record = llmcapa.get(model_id, provider="google")
+        assert record.supports("interactions_api") is False
 
 
 def test_vertex_interactions_api_status_is_provider_specific() -> None:

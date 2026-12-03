@@ -1237,41 +1237,49 @@ def fetch_tool_search_models(fetcher=None) -> set[str]:
 
 
 # Gemini API models in Google's official Interactions API support table
-# (https://ai.google.dev/gemini-api/docs/interactions, checked 2026-11-27).
-# Keep this separate from supports_google_api: that flag describes the native
-# Google API generally, not support for this particular API surface.
-GOOGLE_INTERACTIONS_API_MODELS = frozenset(
-    {
-        "gemini-4-carbon",
-        "gemini-4-argon",
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.1-pro-preview",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3-flash-preview",
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-3-pro-image",
-        "gemini-3.1-flash-image",
-        "gemini-3.1-flash-tts-preview",
-        "gemma-4-31b-it",
-        "gemma-4-26b-a4b-it",
-        "lyria-3.5",
-        "lyria-3-clip-preview",
-        "lyria-3-pro-preview",
-    }
-)
+# (https://ai.google.dev/gemini-api/docs/interactions). Keep this separate
+# from supports_google_api: that flag describes the native Google API
+# generally, not support for this particular API surface.
+INTERACTIONS_API_SOURCE = "https://ai.google.dev/gemini-api/docs/interactions"
 
 
-def apply_google_interactions_api(model: dict) -> None:
-    """Set the model-level Interactions API status from Google's support list."""
-    model["supports_interactions_api"] = (
-        model.get("model_id") in GOOGLE_INTERACTIONS_API_MODELS
+def parse_interactions_api_models(markdown: str) -> set[str]:
+    """Extract the Interactions API supported models from the docs table.
+
+    The page's "Supported models & agents" table also lists agents; only
+    rows typed as models count here.
+    """
+    match = re.search(
+        r"^##\s+Supported models & agents[^\n]*\n(.*?)(?=^##\s+|\Z)",
+        markdown,
+        flags=re.MULTILINE | re.DOTALL,
     )
+    if match is None:
+        raise ValueError("Interactions page has no Supported models table")
+    models = {
+        model_id
+        for _name, row_type, model_id in re.findall(
+            r"\|\s*([^|]+?)\s*\|\s*(Model|Agent)\s*\|\s*`([^`]+)`\s*\|",
+            match.group(1),
+        )
+        if row_type == "Model"
+    }
+    if not models:
+        raise ValueError("Interactions page lists no supported models")
+    return models
+
+
+def fetch_interactions_api_models(fetcher=None) -> set[str]:
+    """Fetch and parse the official Interactions API supported-model list."""
+    fetch_page = fetcher or fetch
+    return parse_interactions_api_models(
+        google_docs_markdown(fetch_page(INTERACTIONS_API_SOURCE))
+    )
+
+
+def apply_google_interactions_api(model: dict, supported_models: set[str]) -> None:
+    """Set the model-level Interactions API status from Google's support list."""
+    model["supports_interactions_api"] = model.get("model_id") in supported_models
 
 
 def google_tool_search_support(
@@ -1395,6 +1403,7 @@ def main() -> None:
     data["models"] = models
     # Apply Tool Retrieval support to existing and newly inserted rows.
     tool_search_models = fetch_tool_search_models()
+    interactions_models = fetch_interactions_api_models()
     for model in models:
         tool_search = google_tool_search_support(model["model_id"], tool_search_models)
         if tool_search is not None:
@@ -1402,7 +1411,7 @@ def main() -> None:
             # The detail profile is master data in llmcapa._masters,
             # attached at load time; records carry only the flag.
             model.pop("tool_search", None)
-        apply_google_interactions_api(model)
+        apply_google_interactions_api(model, interactions_models)
 
     OUT.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
