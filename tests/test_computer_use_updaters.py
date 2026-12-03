@@ -78,11 +78,17 @@ def test_meta_muse_spark_native_computer_use_is_version_scoped():
     assert metadata.meta_computer_use_capability("muse-spark-1.3-contributor") is None
 
     updater = _script_module("_update_meta")
+    reasoning = {
+        "values": ["minimal", "low", "medium", "high", "xhigh"],
+        "max_models": {"muse-spark-1.3"},
+        "max_excluded": {"muse-spark-1.3-contributor"},
+    }
     standard = updater.spark_row(
         model_id="muse-spark-1.3",
         display="Meta: Muse Spark 1.3",
         tier="standard",
         table={"context": 1_048_576},
+        reasoning=reasoning,
     )
     assert standard["computer_use"] == current
     contributor = updater.spark_row(
@@ -90,6 +96,7 @@ def test_meta_muse_spark_native_computer_use_is_version_scoped():
         display="Meta: Muse Spark 1.3 Contributor",
         tier="contributor",
         table={"context": 1_048_576},
+        reasoning=reasoning,
     )
     assert "computer_use" not in contributor
 
