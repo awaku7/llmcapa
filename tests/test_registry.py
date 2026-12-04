@@ -23,13 +23,22 @@ DATA_DIR = Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data"
 REQUIRED_KEYS = {"provider", "model_id", "context_window", "max_output_tokens"}
 
 
+_RECORDS_CACHE: dict = {}
+
+
 def _all_records(path):
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if is_hf_overlay(payload):
-        source = json.loads((DATA_DIR / "huggingface.json").read_text(encoding="utf-8"))
-        payload = expand_hf_overlay(source, payload)
-    for record in payload["models"]:
-        yield path.name, record
+    # Catalog files never change during a test run; several tests walk
+    # every record of every file, and the overlay files expand the full
+    # Hugging Face catalog, so parse and expand each file only once.
+    if path not in _RECORDS_CACHE:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if is_hf_overlay(payload):
+            source = json.loads(
+                (DATA_DIR / "huggingface.json").read_text(encoding="utf-8")
+            )
+            payload = expand_hf_overlay(source, payload)
+        _RECORDS_CACHE[path] = [(path.name, record) for record in payload["models"]]
+    yield from _RECORDS_CACHE[path]
 
 
 # ----------------------------------------------------------------------
@@ -146,13 +155,7 @@ def test_no_duplicate_model_ids_within_each_provider_file():
     # guaranteed precedence when IDs overlap.
     for path in sorted(DATA_DIR.glob("*.json")):
         seen = set()
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if is_hf_overlay(payload):
-            source = json.loads(
-                (DATA_DIR / "huggingface.json").read_text(encoding="utf-8")
-            )
-            payload = expand_hf_overlay(source, payload)
-        for record in payload["models"]:
+        for _, record in _all_records(path):
             mid = record["model_id"].lower()
             assert mid not in seen, f"duplicate model_id {mid} within {path.name}"
             seen.add(mid)

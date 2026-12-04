@@ -339,7 +339,9 @@ def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
 
 
-def test_sarashina_translate_language_parser_accepts_tight_japanese_punctuation() -> None:
+def test_sarashina_translate_language_parser_accepts_tight_japanese_punctuation() -> (
+    None
+):
     assert _update_sarashina._languages(
         "翻訳前の文章の言語を指定します。ja（日本語）または en（英語）",
         "翻訳前",
