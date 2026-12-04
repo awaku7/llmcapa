@@ -74,7 +74,7 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert vision_thinking.supports_vision is True
     assert vision_thinking.supports_reasoning is True
     assert vision_thinking.supports_reasoning_effort is True
-    assert vision_thinking.extra["requests_per_minute"] == 6
+    assert vision_thinking.extra["requests_per_minute"] == 30
 
     embedding = llmcapa.get("sarashina3-embedding", provider="sarashina")
     assert embedding.embedding.dimensions == 1_536
@@ -216,7 +216,7 @@ response_format string json – レスポンス形式。 json 、 text 、 verbo
 レート制限 制限値 モデルごとの制限値
 モデル 1分あたりの最大リクエスト数（RPM）
 sarashina3.2-mini-thinking 30
-sarashina3.2v-nano-thinking 6
+sarashina3.2v-nano-thinking 30
 sarashina3-nano 60
 sarashina3-guard 6
 sarashina3-embedding 60
