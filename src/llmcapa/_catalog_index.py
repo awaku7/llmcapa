@@ -24,6 +24,47 @@ _STAMP_VERSION = 1
 # this many records the oldest decodes go first.
 _OBJECT_CACHE_LIMIT = 8192
 
+# Universal record fields stored as columns on the capabilities table in
+# schema version 5, in table order (docs/SQLITE_CATALOG_COLUMNS_DESIGN.md).
+# The block JSON keeps only the remainder of each record.
+SUPPORTS_FIELDS = (
+    "supports_function_calling",
+    "supports_json_mode",
+    "supports_streaming",
+    "supports_vision",
+    "supports_reasoning",
+    "supports_chat_completion",
+    "supports_responses_api",
+    "supports_reasoning_effort",
+    "supports_thinking_budget",
+    "supports_anthropic_api",
+    "supports_google_api",
+    "supports_fim",
+    "supports_realtime",
+    "supports_json_schema",
+    "supports_thinking_level",
+    "supports_tool_search",
+    "supports_reasoning_mode",
+    "supports_interactions_api",
+)
+CAPABILITY_COLUMNS = (
+    "display_name_id",
+    "context_window",
+    "max_output_tokens",
+    "deprecated",
+    *SUPPORTS_FIELDS,
+    "license_type_id",
+    "tokenizer_name_id",
+    "knowledge_cutoff",
+    "price_input_per_1m",
+    "price_output_per_1m",
+    "price_currency_id",
+    "input_modalities_id",
+    "output_modalities_id",
+)
+_CAPABILITY_COLUMN_SQL = ", ".join(CAPABILITY_COLUMNS)
+_CAPABILITY_COLUMN_SQL_C = ", ".join(f"c.{name}" for name in CAPABILITY_COLUMNS)
+
 
 def _windows_change_time_ns(path):
     """Return the NTFS change time of *path* in nanoseconds, or None.
@@ -310,6 +351,8 @@ class CatalogIndex:
         self._fallback_reason = None
         self._candidate_failures = 0
         self._last_candidate_error = None
+        self._modality_lists = None
+        self._string_values = {}
 
     def _note_fallback(self, exc):
         if self._fallback_reason is None:
@@ -375,13 +418,21 @@ class CatalogIndex:
             # Verify authoritative content once per reader, not on each lookup.
             with reader._connect() as conn:
                 version = conn.execute("PRAGMA user_version").fetchone()
-                if version not in ((1,), (2,), (3,), (4,)):
+                if version not in ((1,), (2,), (3,), (4,), (5,)):
                     return None
                 reader._schema_version = version[0]
                 if reader._schema_version >= 2:
                     conn.execute(
                         "SELECT kind, bucket, ordinal, payload FROM lookup_blocks LIMIT 0"
                     )
+                if reader._schema_version >= 5:
+                    conn.execute(
+                        f"SELECT {_CAPABILITY_COLUMN_SQL} FROM capabilities LIMIT 0"
+                    )
+                    reader._modality_lists = {
+                        row[0]: tuple(json.loads(row[1]))
+                        for row in conn.execute("SELECT id, value FROM modality_lists")
+                    }
                 expected = dict(
                     conn.execute("SELECT filename, sha256 FROM catalog_sources")
                 )
@@ -412,7 +463,59 @@ class CatalogIndex:
             return None
         return reader
 
-    def _capability(self, conn, record_id, block_id, position):
+    def _string_value(self, conn, string_id):
+        value = self._string_values.get(string_id)
+        if value is None:
+            row = conn.execute(
+                "SELECT value FROM strings WHERE id = ?", (string_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("Missing catalog string")
+            value = row[0]
+            self._string_values[string_id] = value
+        return value
+
+    def _merge_columns(self, conn, record, columns):
+        """Rebuild a full record from its block remainder and column values."""
+        merged = dict(record)
+        values = dict(zip(CAPABILITY_COLUMNS, columns))
+        for name in ("knowledge_cutoff", "context_window", "max_output_tokens"):
+            if values[name] is not None:
+                merged[name] = values[name]
+        if values["deprecated"] is not None:
+            merged["deprecated"] = bool(values["deprecated"])
+        for name in SUPPORTS_FIELDS:
+            if values[name] is not None:
+                merged[name] = bool(values[name])
+            elif name not in merged:
+                # The stored record carries these keys with None values;
+                # a NULL column restores that explicit None rather than
+                # the dataclass default.
+                merged[name] = None
+        for name, column in (
+            ("display_name", "display_name_id"),
+            ("license_type", "license_type_id"),
+            ("tokenizer_name", "tokenizer_name_id"),
+        ):
+            if values[column] is not None:
+                merged[name] = self._string_value(conn, values[column])
+        for name, column in (
+            ("input_modalities", "input_modalities_id"),
+            ("output_modalities", "output_modalities_id"),
+        ):
+            if values[column] is not None:
+                merged[name] = list(self._modality_lists[values[column]])
+        if values["price_currency_id"] is not None:
+            pricing = dict(merged.get("pricing") or {})
+            if values["price_input_per_1m"] is not None:
+                pricing["input_per_1m"] = values["price_input_per_1m"]
+            if values["price_output_per_1m"] is not None:
+                pricing["output_per_1m"] = values["price_output_per_1m"]
+            pricing["currency"] = self._string_value(conn, values["price_currency_id"])
+            merged["pricing"] = pricing
+        return merged
+
+    def _capability(self, conn, record_id, block_id, position, columns=None):
         cap = self._objects.get(record_id)
         if cap is not None:
             return cap
@@ -432,6 +535,14 @@ class CatalogIndex:
         record = self._block[position]
         if not isinstance(record, dict):
             raise TypeError("Invalid capability record")
+        if self._schema_version >= 5:
+            if columns is None:
+                columns = conn.execute(
+                    f"SELECT {_CAPABILITY_COLUMN_SQL} FROM capabilities "
+                    "WHERE id = ?",
+                    (record_id,),
+                ).fetchone()
+            record = self._merge_columns(conn, record, columns)
         try:
             cap = expand_endpoints(
                 expand_tool_search(Capability.from_dict(expand_profile_refs(record)))
@@ -467,6 +578,8 @@ class CatalogIndex:
                 columns += ", i.model_key"
             else:
                 columns += ", c.id, c.block_id, c.position"
+                if self._schema_version >= 5:
+                    columns += f", {_CAPABILITY_COLUMN_SQL_C}"
                 join = " JOIN capabilities AS c ON c.id = i.capability_id"
         conditions = []
         args = []
@@ -488,9 +601,23 @@ class CatalogIndex:
                         )
                         if keys_only or table == "aliases":
                             return list(rows)
-                        return [
-                            (row[0], self._capability(conn, *row[1:])) for row in rows
-                        ]
+                        rows = list(rows)
+                        # Materialize block by block so each block is
+                        # parsed once, then restore the query order.
+                        materialized = [None] * len(rows)
+                        for index in sorted(range(len(rows)), key=lambda j: rows[j][2]):
+                            row = rows[index]
+                            materialized[index] = (
+                                row[0],
+                                self._capability(
+                                    conn,
+                                    row[1],
+                                    row[2],
+                                    row[3],
+                                    row[4:] if len(row) > 4 else None,
+                                ),
+                            )
+                        return materialized
                 except _READ_ERRORS as exc:
                     self._note_fallback(exc)
             fallback = self._json_index(table, provider)
@@ -601,22 +728,54 @@ class CatalogIndex:
             if self._fallback is None:
                 try:
                     with self._connect() as conn:
+                        rows = list(
+                            conn.execute(
+                                "SELECT i.model_key, c.id, c.block_id, c.position "
+                                f"FROM {table} AS i JOIN capabilities AS c "
+                                f"ON c.id = i.capability_id{where} ORDER BY i.ordinal",
+                                args,
+                            )
+                        )
+                        wanted = [
+                            index
+                            for index, row in enumerate(rows)
+                            if row[0] not in updates
+                            and row[0] not in excluded
+                            and (row[1] in candidate_ids or row[1] in self._objects)
+                        ]
+                        # Fetch schema-5 column values only for the rows
+                        # being materialized; the scan above stays narrow.
+                        columns_by_id = {}
+                        if self._schema_version >= 5 and wanted:
+                            ids = sorted({rows[index][1] for index in wanted})
+                            for start in range(0, len(ids), 500):
+                                chunk = ids[start : start + 500]
+                                marks = ", ".join("?" * len(chunk))
+                                for row in conn.execute(
+                                    "SELECT id, "
+                                    f"{_CAPABILITY_COLUMN_SQL} FROM capabilities "
+                                    f"WHERE id IN ({marks})",
+                                    chunk,
+                                ):
+                                    columns_by_id[row[0]] = row[1:]
+                        decoded = {}
+                        for index in sorted(wanted, key=lambda j: rows[j][2]):
+                            row = rows[index]
+                            # Already decoded objects may have been mutated by callers.
+                            decoded[index] = self._capability(
+                                conn,
+                                row[1],
+                                row[2],
+                                row[3],
+                                columns_by_id.get(row[1]),
+                            )
                         result = {}
-                        for key, record_id, block_id, position in conn.execute(
-                            f"SELECT i.model_key, c.id, c.block_id, c.position "
-                            f"FROM {table} AS i JOIN capabilities AS c "
-                            f"ON c.id = i.capability_id{where} ORDER BY i.ordinal",
-                            args,
-                        ):
+                        for index, row in enumerate(rows):
+                            key = row[0]
                             if key in updates:
                                 result[key] = updates[key]
-                            elif key not in excluded and (
-                                record_id in candidate_ids or record_id in self._objects
-                            ):
-                                # Already decoded objects may have been mutated by callers.
-                                result[key] = self._capability(
-                                    conn, record_id, block_id, position
-                                )
+                            elif index in decoded:
+                                result[key] = decoded[index]
                         result.update(updates)
                         return result.items()
                 except _READ_ERRORS as exc:
@@ -628,6 +787,49 @@ class CatalogIndex:
             }
             combined.update(updates)
             return combined.items()
+
+    def filter_entries(self, providers, conditions):
+        """Materialize provider entries matching schema-5 column conditions.
+
+        Each condition is an (expression, operator, value) triple tested
+        against the capabilities columns. Returns capabilities in
+        registry order (per provider, by ordinal), or None when the
+        index cannot serve the query (older schema or JSON fallback).
+        """
+        if self._schema_version < 5 or self._fallback is not None:
+            return None
+        clauses = []
+        args = []
+        for expression, operator, value in conditions:
+            clauses.append(f"{expression} {operator} ?")
+            args.append(value)
+        where = (" AND " + " AND ".join(clauses)) if clauses else ""
+        result = []
+        with self._lock:
+            try:
+                with self._connect() as conn:
+                    for provider in providers:
+                        rows = list(
+                            conn.execute(
+                                "SELECT i.model_key, c.id, c.block_id, "
+                                f"c.position, {_CAPABILITY_COLUMN_SQL_C} "
+                                "FROM models AS i JOIN capabilities AS c "
+                                "ON c.id = i.capability_id "
+                                f"WHERE i.provider = ?{where} ORDER BY i.ordinal",
+                                [provider, *args],
+                            )
+                        )
+                        decoded = [None] * len(rows)
+                        for index in sorted(range(len(rows)), key=lambda j: rows[j][2]):
+                            row = rows[index]
+                            decoded[index] = self._capability(
+                                conn, row[1], row[2], row[3], row[4:]
+                            )
+                        result.extend(decoded)
+            except _READ_ERRORS as exc:
+                self._note_fallback(exc)
+                return None
+        return result
 
     def index(self, table, provider=None):
         return CatalogMapping(self, table, provider)

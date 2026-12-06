@@ -11,7 +11,13 @@ from contextlib import closing
 from importlib import resources
 from pathlib import Path
 
-from ._catalog_index import LOOKUP_SCHEMA, LookupBuilder, _decode_lookup_block
+from ._catalog_index import (
+    CAPABILITY_COLUMNS,
+    LOOKUP_SCHEMA,
+    SUPPORTS_FIELDS,
+    LookupBuilder,
+    _decode_lookup_block,
+)
 from ._masters import (
     EXTRA_STRING_FIELDS,
     PROFILE_FIELDS,
@@ -26,12 +32,38 @@ from .registry import Registry
 
 _BLOCK_SIZE = 256
 
-_SCHEMA = """
-PRAGMA user_version = 4;
+_COLUMN_TYPES = {
+    "knowledge_cutoff": "TEXT",
+    "price_input_per_1m": "REAL",
+    "price_output_per_1m": "REAL",
+}
+
+
+def _column_ddl(name: str) -> str:
+    if name.endswith("_id"):
+        target = "modality_lists" if "modalities" in name else "strings"
+        return f"{name} INTEGER REFERENCES {target}(id)"
+    return f"{name} {_COLUMN_TYPES.get(name, 'INTEGER')}"
+
+
+_CAPABILITY_COLUMNS_DDL = ",\n    ".join(
+    _column_ddl(name) for name in CAPABILITY_COLUMNS
+)
+
+_SCHEMA = f"""
+PRAGMA user_version = 5;
 CREATE TABLE catalog_sources (
     filename TEXT PRIMARY KEY,
     sha256 TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE strings (
+    id INTEGER PRIMARY KEY,
+    value TEXT NOT NULL UNIQUE
+);
+CREATE TABLE modality_lists (
+    id INTEGER PRIMARY KEY,
+    value TEXT NOT NULL UNIQUE
+);
 CREATE TABLE capability_blocks (
     id INTEGER PRIMARY KEY,
     payload BLOB NOT NULL,
@@ -41,15 +73,12 @@ CREATE TABLE capabilities (
     id INTEGER PRIMARY KEY,
     block_id INTEGER NOT NULL REFERENCES capability_blocks(id)
         DEFERRABLE INITIALLY DEFERRED,
-    position INTEGER NOT NULL
+    position INTEGER NOT NULL,
+    {_CAPABILITY_COLUMNS_DDL}
 );
 CREATE TABLE record_regions (
     capability_id INTEGER PRIMARY KEY REFERENCES capabilities(id),
     regions TEXT NOT NULL
-);
-CREATE TABLE strings (
-    id INTEGER PRIMARY KEY,
-    value TEXT NOT NULL UNIQUE
 );
 CREATE TABLE providers (
     id INTEGER PRIMARY KEY,
@@ -114,7 +143,7 @@ def check_catalog(database: Path) -> None:
     if not database.is_file():
         raise RuntimeError("Missing SQLite catalog; run scripts/build_catalog_db.py")
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
-        if conn.execute("PRAGMA user_version").fetchone() != (4,):
+        if conn.execute("PRAGMA user_version").fetchone() != (5,):
             raise RuntimeError(
                 "Unsupported SQLite catalog schema; run scripts/build_catalog_db.py"
             )
@@ -193,6 +222,87 @@ def _stored_record(capability: Capability) -> dict:
     return record
 
 
+def _split_record(record, string_id, modality_id):
+    """Split a stored record into schema-5 column values and the remainder.
+
+    Universal fields with the expected type move to columns on the
+    capabilities table; everything else stays in the JSON block record.
+    A value whose type is unexpected stays in the remainder as well, so
+    merging the columns back (see CatalogIndex) always reproduces the
+    original record exactly. ``string_id`` and ``modality_id`` intern
+    shared values into their master tables.
+    """
+    remainder = dict(record)
+    columns: dict[str, object] = {}
+    value = remainder.get("knowledge_cutoff")
+    if isinstance(value, str):
+        columns["knowledge_cutoff"] = value
+        del remainder["knowledge_cutoff"]
+    for name in ("context_window", "max_output_tokens"):
+        value = remainder.get(name)
+        if isinstance(value, int) and not isinstance(value, bool):
+            columns[name] = value
+            del remainder[name]
+    value = remainder.get("deprecated")
+    if isinstance(value, bool):
+        columns["deprecated"] = int(value)
+        del remainder["deprecated"]
+    for name in SUPPORTS_FIELDS:
+        if name not in remainder:
+            continue
+        value = remainder.pop(name)
+        if value is True:
+            columns[name] = 1
+        elif value is False:
+            columns[name] = 0
+        elif value is not None:
+            remainder[name] = value
+    for name, column in (
+        ("display_name", "display_name_id"),
+        ("license_type", "license_type_id"),
+        ("tokenizer_name", "tokenizer_name_id"),
+    ):
+        value = remainder.get(name)
+        if isinstance(value, str):
+            columns[column] = string_id(value)
+            del remainder[name]
+    for name, column in (
+        ("input_modalities", "input_modalities_id"),
+        ("output_modalities", "output_modalities_id"),
+    ):
+        value = remainder.get(name)
+        if isinstance(value, (list, tuple)):
+            columns[column] = modality_id(tuple(value))
+            del remainder[name]
+    pricing = remainder.get("pricing")
+    if isinstance(pricing, dict):
+        currency = pricing.get("currency")
+        core = {
+            key: pricing[key]
+            for key in ("input_per_1m", "output_per_1m")
+            if key in pricing
+        }
+        if isinstance(currency, str) and all(
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            for value in core.values()
+        ):
+            columns["price_currency_id"] = string_id(currency)
+            if "input_per_1m" in core:
+                columns["price_input_per_1m"] = core["input_per_1m"]
+            if "output_per_1m" in core:
+                columns["price_output_per_1m"] = core["output_per_1m"]
+            rest = {
+                key: value
+                for key, value in pricing.items()
+                if key not in ("input_per_1m", "output_per_1m", "currency")
+            }
+            if rest:
+                remainder["pricing"] = rest
+            else:
+                del remainder["pricing"]
+    return tuple(columns.get(name) for name in CAPABILITY_COLUMNS), remainder
+
+
 def build_catalog(destination: Path) -> None:
     """Build a clean snapshot, preserving the registry's lookup precedence."""
     sources = _catalog_sources()
@@ -215,6 +325,7 @@ def build_catalog(destination: Path) -> None:
             )
             ids: dict[int, int] = {}
             string_ids: dict[str, int] = {}
+            modality_ids: dict[tuple, int] = {}
             pending: list[dict] = []
             block_id = 1
 
@@ -226,6 +337,23 @@ def build_catalog(destination: Path) -> None:
                     )
                     string_ids[value] = key
                 return string_ids[value]
+
+            def modality_id(value: tuple) -> int:
+                if value not in modality_ids:
+                    key = len(modality_ids) + 1
+                    connection.execute(
+                        "INSERT INTO modality_lists VALUES (?, ?)",
+                        (
+                            key,
+                            json.dumps(
+                                list(value),
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                        ),
+                    )
+                    modality_ids[value] = key
+                return modality_ids[value]
 
             def flush_block() -> None:
                 nonlocal block_id
@@ -248,9 +376,13 @@ def build_catalog(destination: Path) -> None:
                 key = id(capability)
                 if key not in ids:
                     record_id = len(ids) + 1
+                    columns, remainder = _split_record(
+                        _stored_record(capability), string_id, modality_id
+                    )
+                    placeholders = ", ".join("?" * (3 + len(CAPABILITY_COLUMNS)))
                     connection.execute(
-                        "INSERT INTO capabilities VALUES (?, ?, ?)",
-                        (record_id, block_id, len(pending)),
+                        f"INSERT INTO capabilities VALUES ({placeholders})",
+                        (record_id, block_id, len(pending), *columns),
                     )
                     ids[key] = record_id
                     lookup.add(record_id, capability)
@@ -266,7 +398,7 @@ def build_catalog(destination: Path) -> None:
                                 ),
                             ),
                         )
-                    pending.append(_stored_record(capability))
+                    pending.append(remainder)
                     if len(pending) == _BLOCK_SIZE:
                         flush_block()
                 return ids[key]
