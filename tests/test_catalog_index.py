@@ -10,6 +10,7 @@ import pytest
 
 from llmcapa import registry as registry_module
 from llmcapa._catalog_db import build_catalog
+from llmcapa._catalog_index import CAPABILITY_COLUMNS, CatalogIndex
 from llmcapa.models import Capability, RegionCapability
 from llmcapa.registry import ModelNotFoundError, Registry
 
@@ -351,7 +352,34 @@ def test_scoped_alias_and_prefix_follow_overlays_and_mutations(catalog):
 
 def test_legacy_database_keeps_lookup_compatibility(catalog):
     _, database = catalog
+    index = CatalogIndex(database)
     with closing(sqlite3.connect(database)) as conn, conn:
+        # Schema 5 splits universal fields into capabilities columns;
+        # legacy databases carry full records in the blocks. Merge the
+        # columns back so the downgrade below is a genuine legacy shape.
+        index._modality_lists = {
+            row_id: tuple(json.loads(value))
+            for row_id, value in conn.execute("SELECT id, value FROM modality_lists")
+        }
+        blocks = {
+            block_id: json.loads(zlib.decompress(payload))
+            for block_id, payload in conn.execute(
+                "SELECT id, payload FROM capability_blocks"
+            )
+        }
+        column_sql = ", ".join(CAPABILITY_COLUMNS)
+        for record_id, block_id, position, *values in conn.execute(
+            f"SELECT id, block_id, position, {column_sql} FROM capabilities"
+        ):
+            blocks[block_id][position] = index._merge_columns(
+                conn, blocks[block_id][position], values
+            )
+        for block_id, records in blocks.items():
+            conn.execute(
+                "UPDATE capability_blocks SET payload = ? WHERE id = ?",
+                (zlib.compress(json.dumps(records).encode()), block_id),
+            )
+        conn.execute("DROP TABLE modality_lists")
         # Materialize the original text-keyed logical tables to exercise v1.
         for table in ("models", "flat_models", "aliases"):
             conn.execute(f"CREATE TABLE legacy_{table} AS SELECT * FROM {table}")
@@ -382,15 +410,7 @@ def test_catalog_parity_detects_valid_sqlite_mismatch(catalog, kind):
     _, database = catalog
     with closing(sqlite3.connect(database)) as conn, conn:
         if kind == "payload":
-            payload = conn.execute(
-                "SELECT payload FROM capability_blocks WHERE id = 1"
-            ).fetchone()[0]
-            records = json.loads(zlib.decompress(payload))
-            records[0]["context_window"] = 123456
-            conn.execute(
-                "UPDATE capability_blocks SET payload = ? WHERE id = 1",
-                (zlib.compress(json.dumps(records).encode()),),
-            )
+            conn.execute("UPDATE capabilities SET context_window = 123456 WHERE id = 1")
         elif kind == "alias":
             conn.execute(
                 "UPDATE alias_entries SET model_key_id = "
@@ -703,3 +723,163 @@ def test_refreshed_record_preserves_regions_in_json_mode(region_catalog):
     updated = registry.get("model-b", "vertex-ai")
     assert updated.context_window == 123
     assert updated.regions.locations == ("us-central1",)
+
+
+def test_find_matches_json_registry(catalog):
+    indexed = Registry()
+    plain = json_registry()
+    cases = [
+        {},
+        {"include_deprecated": True},
+        {"supports_vision": True},
+        {"supports_vision": False},
+        {"min_context_window": 1500},
+        {"provider": "openai"},
+        {"provider": "openai", "include_deprecated": True},
+        {"provider": "openrouter", "min_context_window": 1500},
+    ]
+    for case in cases:
+        expected = [(c.provider, c.model_id) for c in plain.find(**case)]
+        actual = [(c.provider, c.model_id) for c in indexed.find(**case)]
+        assert actual == expected, case
+    assert indexed._catalog_index is not None
+    narrowed = indexed._find_candidates_via_index(
+        None, 0, 0, False, {"supports_vision": True}
+    )
+    assert narrowed is not None
+    assert (
+        indexed._find_candidates_via_index(
+            None, 0, 0, False, {"supports_computer_use": True}
+        )
+        is None
+    )
+
+
+def test_find_includes_provider_registered_after_sqlite_load(catalog):
+    indexed = Registry()
+    indexed._ensure_loaded()
+    assert indexed._catalog_index is not None
+    plain = json_registry()
+    cap = Capability(provider="custom", model_id="my-model", supports_vision=True)
+    indexed.register(cap)
+    plain.register(cap)
+    # The new provider's mapping is a plain dict, not backed by the
+    # SQLite index, so find() must fall back instead of narrowing in
+    # SQL, which cannot see the in-memory records.
+    for kwargs in (
+        {"provider": "custom", "vision": True},
+        {"vision": True},
+        {"provider": "custom"},
+        {},
+    ):
+        expected = [(c.provider, c.model_id) for c in plain.find(**kwargs)]
+        actual = [(c.provider, c.model_id) for c in indexed.find(**kwargs)]
+        assert actual == expected, kwargs
+    assert [c.model_id for c in indexed.find(provider="custom", vision=True)] == [
+        "my-model"
+    ]
+
+
+def test_split_record_round_trips_through_columns():
+    from llmcapa import _catalog_db
+    from llmcapa._catalog_index import CatalogIndex
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        display_name="Example",
+        context_window=1000,
+        max_output_tokens=100,
+        supports_vision=True,
+        supports_reasoning=False,
+        license_type="mit",
+        pricing={
+            "input_per_1m": 0.5,
+            "output_per_1m": 1.5,
+            "currency": "JPY",
+            "cache_read_per_1m": 0.05,
+        },
+        input_modalities=["text", "image"],
+        output_modalities=["text"],
+    )
+    strings = {}
+    modalities = {}
+
+    def string_id(value):
+        return strings.setdefault(value, len(strings) + 1)
+
+    def modality_id(value):
+        return modalities.setdefault(value, len(modalities) + 1)
+
+    record = _catalog_db._stored_record(cap)
+    columns, remainder = _catalog_db._split_record(record, string_id, modality_id)
+    assert "supports_vision" not in remainder
+    assert "context_window" not in remainder
+    assert remainder["pricing"] == {"cache_read_per_1m": 0.05}
+
+    index = CatalogIndex.__new__(CatalogIndex)
+    index._string_values = {}
+    index._modality_lists = {v: k for k, v in modalities.items()}
+    by_id = {v: k for k, v in strings.items()}
+    index._string_value = lambda conn, string_id: by_id[string_id]
+    merged = index._merge_columns(None, remainder, columns)
+    assert Capability.from_dict(merged) == cap
+
+
+def test_split_record_keeps_pricing_without_currency():
+    from llmcapa import _catalog_db
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        pricing={"input_per_1m": 1.0},
+    )
+    _, remainder = _catalog_db._split_record(
+        _catalog_db._stored_record(cap), lambda value: 1, lambda value: 1
+    )
+    assert remainder["pricing"] == {"input_per_1m": 1.0}
+
+
+def test_split_record_keeps_int_pricing_exact():
+    import json as _json
+
+    from llmcapa import _catalog_db
+    from llmcapa._catalog_index import CatalogIndex
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        pricing={
+            "input_per_1m": 0,
+            "output_per_1m": 1.5,
+            "currency": "USD",
+        },
+    )
+    strings = {}
+    modalities = {}
+
+    def string_id(value):
+        return strings.setdefault(value, len(strings) + 1)
+
+    def modality_id(value):
+        return modalities.setdefault(value, len(modalities) + 1)
+
+    record = _catalog_db._stored_record(cap)
+    columns, remainder = _catalog_db._split_record(record, string_id, modality_id)
+    # The int price stays in the remainder (a REAL column would read
+    # it back as 0.0); the float price moves to its column.
+    assert remainder["pricing"] == {"input_per_1m": 0}
+    by_name = dict(zip(CAPABILITY_COLUMNS, columns))
+    assert by_name["price_input_per_1m"] is None
+    assert by_name["price_output_per_1m"] == 1.5
+
+    index = CatalogIndex.__new__(CatalogIndex)
+    index._string_values = {}
+    index._modality_lists = {v: k for k, v in modalities.items()}
+    by_id = {v: k for k, v in strings.items()}
+    index._string_value = lambda conn, string_id: by_id[string_id]
+    merged = index._merge_columns(None, remainder, columns)
+    # Exact round-trip, including the int/float distinction in JSON.
+    assert _json.dumps(merged["pricing"], sort_keys=True) == _json.dumps(
+        record["pricing"], sort_keys=True
+    )

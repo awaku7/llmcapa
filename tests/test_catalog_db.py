@@ -10,7 +10,7 @@ import pytest
 from llmcapa import Capability, _catalog_db
 from llmcapa import registry as registry_module
 from llmcapa._catalog_db import build_catalog, check_catalog
-from llmcapa._catalog_index import candidate_ids
+from llmcapa._catalog_index import CAPABILITY_COLUMNS, CatalogIndex, candidate_ids
 
 
 def test_catalog_database_preserves_lookup_indexes(tmp_path, monkeypatch):
@@ -50,7 +50,7 @@ def test_catalog_database_preserves_lookup_indexes(tmp_path, monkeypatch):
     check_catalog(destination)
 
     with closing(sqlite3.connect(destination)) as database:
-        assert database.execute("PRAGMA user_version").fetchone() == (4,)
+        assert database.execute("PRAGMA user_version").fetchone() == (5,)
         assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert database.execute("PRAGMA foreign_key_check").fetchall() == []
         blocks = {
@@ -60,27 +60,39 @@ def test_catalog_database_preserves_lookup_indexes(tmp_path, monkeypatch):
             )
         }
         assert [len(records) for records in blocks.values()] == [2, 1]
+        index = CatalogIndex(destination)
+        index._modality_lists = {
+            row_id: tuple(json.loads(value))
+            for row_id, value in database.execute(
+                "SELECT id, value FROM modality_lists"
+            )
+        }
+        column_sql = ", ".join(f"capabilities.{name}" for name in CAPABILITY_COLUMNS)
         for provider, models in registry._by_provider.items():
             rows = database.execute(
-                """
-                SELECT model_key, block_id, position FROM models
+                f"""
+                SELECT model_key, block_id, position, {column_sql} FROM models
                 JOIN capabilities ON capabilities.id = models.capability_id
                 WHERE provider = ? ORDER BY ordinal
                 """,
                 (provider,),
             )
             assert {
-                key: Capability.from_dict(blocks[block_id][position])
-                for key, block_id, position in rows
+                key: Capability.from_dict(
+                    index._merge_columns(database, blocks[block_id][position], cols)
+                )
+                for key, block_id, position, *cols in rows
             } == models
-        rows = database.execute("""
-            SELECT model_key, block_id, position FROM flat_models
+        rows = database.execute(f"""
+            SELECT model_key, block_id, position, {column_sql} FROM flat_models
             JOIN capabilities ON capabilities.id = flat_models.capability_id
             ORDER BY ordinal
             """)
         assert {
-            key: Capability.from_dict(blocks[block_id][position])
-            for key, block_id, position in rows
+            key: Capability.from_dict(
+                index._merge_columns(database, blocks[block_id][position], cols)
+            )
+            for key, block_id, position, *cols in rows
         } == registry._models
         assert dict(database.execute("SELECT * FROM aliases")) == registry._alias_index
         assert len(candidate_ids(database, "alias", "shared")) == 2

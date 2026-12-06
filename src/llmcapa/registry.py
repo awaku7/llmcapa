@@ -24,7 +24,12 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 
 from ._catalog_format import dump_catalog
-from ._catalog_index import CatalogIndex, CatalogMapping, parse_numeric_name
+from ._catalog_index import (
+    SUPPORTS_FIELDS,
+    CatalogIndex,
+    CatalogMapping,
+    parse_numeric_name,
+)
 from ._masters import expand_endpoints, expand_profile_refs, expand_tool_search
 from ._temporary_cache import DAY, cleanup_temporary_caches, write_temporary_cache
 from .hf_overlay import expand_hf_overlay, is_hf_overlay
@@ -1609,6 +1614,63 @@ class Registry:
             return {"mode": "json"}
         return {"mode": "sqlite", **index.diagnostics()}
 
+    def _find_candidates_via_index(
+        self,
+        provider,
+        min_context_window,
+        min_max_output_tokens,
+        include_deprecated,
+        feature_flags,
+    ):
+        """Return find() candidates narrowed by the SQLite column index.
+
+        Returns None when narrowing is unavailable (no index, an older
+        schema, an involved mapping that is not backed by the index or
+        has in-memory updates, or a flag the columns cannot decide). The caller re-checks every candidate
+        with the regular predicate, so the result is unchanged.
+        """
+        index = self._catalog_index
+        if index is None:
+            return None
+        conditions = []
+        if min_context_window:
+            conditions.append(
+                ("COALESCE(c.context_window, 0)", ">=", min_context_window)
+            )
+        if min_max_output_tokens:
+            conditions.append(
+                ("COALESCE(c.max_output_tokens, 0)", ">=", min_max_output_tokens)
+            )
+        if not include_deprecated:
+            conditions.append(("COALESCE(c.deprecated, 0)", "=", 0))
+        for key, expected in feature_flags.items():
+            field = f"supports_{key.removeprefix('supports_')}"
+            if field not in SUPPORTS_FIELDS:
+                return None
+            conditions.append((f"c.{field}", "=", 1 if expected else 0))
+        if provider is None:
+            providers = sorted(self._by_provider)
+        else:
+            providers = [
+                name
+                for name in self._scoped_provider_order(provider)
+                if name in self._by_provider
+            ]
+        mappings = [self._by_provider[name] for name in providers]
+        if any(
+            not isinstance(mapping, CatalogMapping) or mapping._updates
+            for mapping in mappings
+        ):
+            return None
+        candidates = index.filter_entries(providers, conditions)
+        if candidates is None:
+            return None
+        if provider is not None:
+            # list_models(), the non-narrowed source for a scoped find,
+            # returns its candidates sorted by (provider, model_id).
+            candidates.sort(key=lambda c: (c.provider, c.model_id))
+        return candidates
+
     def find(
         self,
         provider: str | None = None,
@@ -1626,7 +1688,14 @@ class Registry:
         ``supports_vision=True`` or short forms like ``vision=True``.
         """
         self._ensure_loaded()
-        if provider is None:
+        candidates = self._find_candidates_via_index(
+            provider,
+            min_context_window,
+            min_max_output_tokens,
+            include_deprecated,
+            feature_flags,
+        )
+        if candidates is None and provider is None:
             # The flat model index is intentionally first-wins for unqualified
             # lookups. A catalog search must instead examine every provider's
             # record; otherwise a native model can hide another provider's
@@ -1637,7 +1706,7 @@ class Registry:
                 for cap in self._by_provider[provider_name].values()
                 if include_deprecated or not cap.deprecated
             ]
-        else:
+        elif candidates is None:
             candidates = self.list_models(provider, include_deprecated)
 
         result = []
