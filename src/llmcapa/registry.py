@@ -1625,8 +1625,8 @@ class Registry:
         """Return find() candidates narrowed by the SQLite column index.
 
         Returns None when narrowing is unavailable (no index, an older
-        schema, in-memory updates on an involved mapping, or a flag the
-        columns cannot decide). The caller re-checks every candidate
+        schema, an involved mapping that is not backed by the index or
+        has in-memory updates, or a flag the columns cannot decide). The caller re-checks every candidate
         with the regular predicate, so the result is unchanged.
         """
         index = self._catalog_index
@@ -1657,7 +1657,10 @@ class Registry:
                 if name in self._by_provider
             ]
         mappings = [self._by_provider[name] for name in providers]
-        if any(getattr(mapping, "_updates", None) for mapping in mappings):
+        if any(
+            not isinstance(mapping, CatalogMapping) or mapping._updates
+            for mapping in mappings
+        ):
             return None
         candidates = index.filter_entries(providers, conditions)
         if candidates is None:

@@ -755,6 +755,31 @@ def test_find_matches_json_registry(catalog):
     )
 
 
+def test_find_includes_provider_registered_after_sqlite_load(catalog):
+    indexed = Registry()
+    indexed._ensure_loaded()
+    assert indexed._catalog_index is not None
+    plain = json_registry()
+    cap = Capability(provider="custom", model_id="my-model", supports_vision=True)
+    indexed.register(cap)
+    plain.register(cap)
+    # The new provider's mapping is a plain dict, not backed by the
+    # SQLite index, so find() must fall back instead of narrowing in
+    # SQL, which cannot see the in-memory records.
+    for kwargs in (
+        {"provider": "custom", "vision": True},
+        {"vision": True},
+        {"provider": "custom"},
+        {},
+    ):
+        expected = [(c.provider, c.model_id) for c in plain.find(**kwargs)]
+        actual = [(c.provider, c.model_id) for c in indexed.find(**kwargs)]
+        assert actual == expected, kwargs
+    assert [c.model_id for c in indexed.find(provider="custom", vision=True)] == [
+        "my-model"
+    ]
+
+
 def test_split_record_round_trips_through_columns():
     from llmcapa import _catalog_db
     from llmcapa._catalog_index import CatalogIndex
@@ -813,3 +838,48 @@ def test_split_record_keeps_pricing_without_currency():
         _catalog_db._stored_record(cap), lambda value: 1, lambda value: 1
     )
     assert remainder["pricing"] == {"input_per_1m": 1.0}
+
+
+def test_split_record_keeps_int_pricing_exact():
+    import json as _json
+
+    from llmcapa import _catalog_db
+    from llmcapa._catalog_index import CatalogIndex
+
+    cap = Capability(
+        provider="openai",
+        model_id="example",
+        pricing={
+            "input_per_1m": 0,
+            "output_per_1m": 1.5,
+            "currency": "USD",
+        },
+    )
+    strings = {}
+    modalities = {}
+
+    def string_id(value):
+        return strings.setdefault(value, len(strings) + 1)
+
+    def modality_id(value):
+        return modalities.setdefault(value, len(modalities) + 1)
+
+    record = _catalog_db._stored_record(cap)
+    columns, remainder = _catalog_db._split_record(record, string_id, modality_id)
+    # The int price stays in the remainder (a REAL column would read
+    # it back as 0.0); the float price moves to its column.
+    assert remainder["pricing"] == {"input_per_1m": 0}
+    by_name = dict(zip(CAPABILITY_COLUMNS, columns))
+    assert by_name["price_input_per_1m"] is None
+    assert by_name["price_output_per_1m"] == 1.5
+
+    index = CatalogIndex.__new__(CatalogIndex)
+    index._string_values = {}
+    index._modality_lists = {v: k for k, v in modalities.items()}
+    by_id = {v: k for k, v in strings.items()}
+    index._string_value = lambda conn, string_id: by_id[string_id]
+    merged = index._merge_columns(None, remainder, columns)
+    # Exact round-trip, including the int/float distinction in JSON.
+    assert _json.dumps(merged["pricing"], sort_keys=True) == _json.dumps(
+        record["pricing"], sort_keys=True
+    )

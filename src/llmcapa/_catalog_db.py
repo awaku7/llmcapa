@@ -287,14 +287,20 @@ def _split_record(record, string_id, modality_id):
             for value in core.values()
         ):
             columns["price_currency_id"] = string_id(currency)
-            if "input_per_1m" in core:
+            # Only float prices move to the REAL columns: a REAL column
+            # reads an int price back as a float (0 becomes 0.0), so an
+            # int price would not round-trip exactly. Int prices stay in
+            # the remainder; the reader starts from the remainder pricing
+            # and overlays the column values, so both halves recombine
+            # into the original pricing.
+            if isinstance(core.get("input_per_1m"), float):
                 columns["price_input_per_1m"] = core["input_per_1m"]
-            if "output_per_1m" in core:
+            if isinstance(core.get("output_per_1m"), float):
                 columns["price_output_per_1m"] = core["output_per_1m"]
             rest = {
                 key: value
                 for key, value in pricing.items()
-                if key not in ("input_per_1m", "output_per_1m", "currency")
+                if key != "currency" and not (key in core and isinstance(value, float))
             }
             if rest:
                 remainder["pricing"] = rest
