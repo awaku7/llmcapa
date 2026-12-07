@@ -121,6 +121,31 @@ def parse_price(cell: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _markdown_model_sections(markdown: str):
+    """Yield model IDs and their pricing-page sections from official Markdown."""
+    headings = list(
+        re.finditer(r'(?m)^##\s+.*?\{%\s*id="(gemini-[^"]+)"\s*%\}', markdown)
+    )
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        yield heading.group(1), markdown[heading.start() : end]
+
+
+def _markdown_paid_price_cell(section: str, label: str) -> str | None:
+    """Return the paid-tier cell for a feature row in a docs Markdown table."""
+    for row in re.split(r"(?m)^[ \t]*---[ \t]*$", section):
+        first_cell = re.search(r"(?m)^[ \t]*\*[ \t]*(.*?)\s*$", row)
+        if not first_cell or not re.match(
+            rf"{re.escape(label)}\b", first_cell.group(1), re.IGNORECASE
+        ):
+            continue
+        cells = list(re.finditer(r"(?m)^[ \t]*\*[ \t]*", row))
+        if len(cells) < 3:
+            return None
+        return row[cells[2].end() :]
+    return None
+
+
 def discover_prices(
     page_html: str | None = None,
 ) -> dict[str, tuple[float, float, int]]:
@@ -140,37 +165,28 @@ def discover_prices(
     # for cached/legacy pages, but does not contain the current Gemini 4 rows.
     if not headings:
         markdown = google_docs_markdown(html)
-        markdown_headings = list(
-            re.finditer(r'(?m)^##\s+.*?\{%\s*id="(gemini-[^"]+)"\s*%\}', markdown)
-        )
-        for index, heading in enumerate(markdown_headings):
-            model_id = heading.group(1)
-            section_end = (
-                markdown_headings[index + 1].start()
-                if index + 1 < len(markdown_headings)
-                else len(markdown)
-            )
-            section = markdown[heading.start() : section_end]
+        for model_id, section in _markdown_model_sections(markdown):
             standard_tab = re.search(
                 r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}',
                 section,
                 re.DOTALL,
             )
-            if not standard_tab:
+            if standard_tab:
+                price_source = standard_tab.group(1)
+            elif (
+                "{% tabs" not in section
+                and re.search(r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE)
+            ):
+                # Some official products publish a single pricing table
+                # directly instead of using tier tabs.
+                price_source = section
+            else:
                 continue
 
-            def markdown_price(
-                label: str, source: str = standard_tab.group(1)
-            ) -> float | None:
-                row = re.search(
-                    rf"(?m)^\s*\*\s*{label}[^\n]*\n\s*\*\s*[^\n]*\n\s*\*\s*([^\n]+)",
-                    source,
-                    re.IGNORECASE,
-                )
-                return parse_price(row.group(1)) if row else None
-
-            inp = markdown_price("Input price")
-            out = markdown_price("Output price")
+            input_cell = _markdown_paid_price_cell(price_source, "Input price")
+            output_cell = _markdown_paid_price_cell(price_source, "Output price")
+            inp = parse_price(input_cell) if input_cell else None
+            out = parse_price(output_cell) if output_cell else None
             if inp is not None and out is not None:
                 # Pricing pages do not publish context limits. They are read
                 # from each model's official detail page below.
@@ -201,6 +217,72 @@ def discover_prices(
             # from each model's official detail page below.
             discovered[model_id] = (inp, out, 0)
     return discovered
+
+
+def discover_modality_pricing(
+    page_html: str,
+) -> dict[str, dict[str, dict[str, dict[str, float]]]]:
+    """Extract modality-specific token/minute prices stated in pricing rows.
+
+    The regular catalog pricing fields retain the first token rates for the
+    model. This supplements those fields when Google's official page prices
+    individual input/output modalities differently.
+    """
+    markdown = google_docs_markdown(page_html)
+    modality_prices: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
+    price_pattern = re.compile(
+        r"\$([0-9]+(?:\.[0-9]+)?)(?:\s+or\s+\$([0-9]+(?:\.[0-9]+)?)\s*/\s*min)?"
+        r"\s*\(([^)]+)\)",
+        re.IGNORECASE,
+    )
+    for model_id, section in _markdown_model_sections(markdown):
+        standard_tab = re.search(
+            r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}',
+            section,
+            re.DOTALL,
+        )
+        if standard_tab:
+            price_source = standard_tab.group(1)
+        elif (
+            "{% tabs" not in section
+            and re.search(r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE)
+        ):
+            price_source = section
+        else:
+            continue
+
+        for direction, label in (("input", "Input price"), ("output", "Output price")):
+            paid_cell = _markdown_paid_price_cell(price_source, label)
+            if not paid_cell:
+                continue
+            for match in price_pattern.finditer(paid_cell):
+                token_price = float(match.group(1))
+                minute_price = float(match.group(2)) if match.group(2) else None
+                modalities = re.split(
+                    r"\s*(?:/|,|\band\b)\s*", match.group(3), flags=re.IGNORECASE
+                )
+                for modality in modalities:
+                    modality = modality.strip().lower()
+                    if not modality:
+                        continue
+                    values = {"per_1m_tokens": token_price}
+                    if minute_price is not None:
+                        values["per_minute"] = minute_price
+                    modality_prices.setdefault(model_id, {}).setdefault(direction, {})[
+                        modality
+                    ] = values
+    return modality_prices
+
+
+def apply_modality_pricing(
+    model: dict, details: dict[str, dict[str, dict[str, float]]] | None
+) -> None:
+    """Attach official modality-specific prices without changing base pricing."""
+    if not details:
+        return
+    extra = model.get("extra") or {}
+    extra["pricing_by_modality"] = {**details, "currency": "USD"}
+    model["extra"] = extra
 
 
 def _modalities_from_model_text(value: str) -> list[str]:
@@ -249,10 +331,42 @@ def parse_model_metadata(
         ("Function calling", "supports_function_calling"),
         ("Structured outputs", "supports_json_mode"),
         ("Thinking", "supports_reasoning"),
+        ("Live API", "supports_realtime"),
     ):
         supported = _documented_capability(markdown, label)
         if supported is not None:
             metadata[key] = supported
+    if metadata.get("supports_realtime"):
+        metadata["supports_streaming"] = True
+    thinking_level_expressions = re.findall(
+        r"\(`thinking_level`\s+set to\s+((?:`[A-Z][A-Z0-9_]*`[\s,]*(?:\bor\b[\s,]*)?)+)\)",
+        markdown,
+        re.IGNORECASE | re.DOTALL,
+    )
+    thinking_levels = list(
+        dict.fromkeys(
+            value.lower()
+            for expression in thinking_level_expressions
+            for value in re.findall(r"`([A-Z][A-Z0-9_]*)`", expression)
+        )
+    )
+    default_level = re.search(
+        r"omit\s+`thinking_level`\s+or\s+set\s+`([A-Z][A-Z0-9_]*)`",
+        markdown,
+        re.IGNORECASE,
+    )
+    if default_level:
+        default = default_level.group(1).lower()
+        thinking_levels = [default, *[x for x in thinking_levels if x != default]]
+    if thinking_levels:
+        metadata["supports_thinking_level"] = True
+        metadata["thinking_level_values"] = thinking_levels
+        metadata["thinking_control"] = {
+            "kind": "level",
+            "parameter": "thinking_level",
+            "values": thinking_levels,
+            **({"default": default} if default_level else {}),
+        }
     return metadata or None
 
 
@@ -342,12 +456,19 @@ def apply_model_metadata(model: dict, metadata: dict[str, Any] | None) -> bool:
         "supports_function_calling",
         "supports_json_mode",
         "supports_reasoning",
+        "supports_streaming",
+        "supports_realtime",
+        "supports_thinking_level",
+        "thinking_level_values",
+        "thinking_control",
     ):
         if key in metadata:
             model[key] = deepcopy(metadata[key])
     extra = model.get("extra") or {}
     extra["model_specs_source"] = metadata.get("source_url")
     extra["model_specs_checked_at"] = datetime.now(timezone.utc).date().isoformat()
+    if "supports_realtime" in metadata:
+        extra["realtime_api"] = bool(metadata["supports_realtime"])
     model["extra"] = extra
     return True
 
@@ -470,7 +591,7 @@ def _documented_capability(markdown: str, name: str) -> bool | None:
     if not match:
         return None
     badge = re.search(
-        r'\{%\s*badge\s+type="(supported|not-supported)"\s*/%\}',
+        r'\{%\s*badge\b(?=[^%]*\btype="(supported|not-supported)")[^%]*/%\}',
         match.group(1),
         re.IGNORECASE,
     )
@@ -1297,6 +1418,7 @@ def main() -> None:
     pricing_html = fetch(SOURCE)
     decision_model = discover_decision_model(pricing_html)
     google_prices = discover_prices(pricing_html)
+    modality_pricing = discover_modality_pricing(pricing_html)
     model_specs = discover_model_specs(google_prices)
     discovered_extras, discovered_deprecations = discover_metadata(pricing_html)
 
@@ -1322,7 +1444,6 @@ def main() -> None:
             continue
         m = by_id[mid]
         m["pricing"] = {"input_per_1m": inp, "output_per_1m": out, "currency": "USD"}
-        apply_model_metadata(m, model_specs.get(mid))
         m["supports_google_api"] = True
         m["supports_responses_api"] = False
         m["supports_fim"] = False
@@ -1341,6 +1462,13 @@ def main() -> None:
         model["thinking_level_values"] = tmpl.get("thinking_level_values")
         model["thinking_control"] = tmpl.get("thinking_control")
 
+    # Reapply page-derived values after templates so newly parsed model
+    # controls are retained on subsequent refreshes too.
+    for model in models:
+        apply_model_metadata(
+            model, model_specs.get(model.get("model_id", ""))
+        )
+
     # Insert missing models that have templates
     for mid in google_prices:
         tmpl = template_for(mid)
@@ -1351,6 +1479,11 @@ def main() -> None:
         models.append(new_m)
         by_id[mid] = new_m
         inserted += 1
+
+    for model in models:
+        apply_modality_pricing(
+            model, modality_pricing.get(model.get("model_id", ""))
+        )
 
     # Apply non-token prices discovered from the same official page.
     for mid, extra_patch in discovered_extras.items():

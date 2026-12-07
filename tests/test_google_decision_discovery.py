@@ -143,6 +143,121 @@ def test_discover_prices_from_current_google_markdown_page():
     assert updater.discover_prices(page_html) == {"gemini-4-hydrogen": (1.5, 7.5, 0)}
 
 
+def test_discover_prices_from_single_table_without_tier_tabs():
+    pricing_markdown = """## Gemini Live Alpha  {% id="gemini-99-live-alpha" %}
+
+{% table %}
+  * Feature
+  * Free Tier
+  * Paid Tier, per 1M tokens in USD
+
+  ---
+
+  * Input price
+  * Free of charge
+  * $0.75 (text)
+    $3.00 or $0.005/min (audio)
+    $1.00 or $0.002/min (image/video)
+
+  ---
+
+  * Output price (including thinking tokens)
+  * Free of charge
+  * $4.50 (text)
+    $12.00 or $0.018/min (audio)
+{% /table %}
+"""
+    page_html = f"<noscript><pre>{escape(pricing_markdown)}</pre></noscript>"
+
+    assert updater.discover_prices(page_html) == {
+        "gemini-99-live-alpha": (0.75, 4.5, 0)
+    }
+
+
+def test_discover_modality_pricing_from_official_table():
+    pricing_markdown = """## Gemini Live Alpha  {% id="gemini-99-live-alpha" %}
+
+{% table %}
+  * Feature
+  * Free Tier
+  * Paid Tier, per 1M tokens in USD
+
+  ---
+
+  * Input price
+  * Free of charge
+  * $0.75 (text)
+    $3.00 or $0.005/min (audio)
+    $1.00 or $0.002/min (image/video)
+
+  ---
+
+  * Output price (including thinking tokens)
+  * Free of charge
+  * $4.50 (text)
+    $12.00 or $0.018/min (audio)
+{% /table %}
+"""
+    page_html = f"<noscript><pre>{escape(pricing_markdown)}</pre></noscript>"
+
+    assert updater.discover_modality_pricing(page_html) == {
+        "gemini-99-live-alpha": {
+            "input": {
+                "text": {"per_1m_tokens": 0.75},
+                "audio": {"per_1m_tokens": 3.0, "per_minute": 0.005},
+                "image": {"per_1m_tokens": 1.0, "per_minute": 0.002},
+                "video": {"per_1m_tokens": 1.0, "per_minute": 0.002},
+            },
+            "output": {
+                "text": {"per_1m_tokens": 4.5},
+                "audio": {"per_1m_tokens": 12.0, "per_minute": 0.018},
+            },
+        }
+    }
+
+
+def test_live_api_badge_populates_realtime_support_for_discovered_model():
+    model_id = "gemini-99-live-alpha"
+    model_markdown = f"""* Model code
+* `{model_id}`
+
+* **Input token limit** 131,072
+* **Output token limit** 65,536
+* **Inputs** Text, images, audio, video
+* **Output** Text and audio
+* Fast mode (omit `thinking_level` or set `MINIMAL`). Deeper mode uses (`thinking_level` set to `LOW`, `MEDIUM`, or `HIGH`). `XHIGH` is not supported.
+
+* [**Function calling**](/docs/function-calling) {{% badge type="supported" /%}} {{% /section %}}
+* [**Structured outputs**](/docs/structured-output) {{% badge type="not-supported" /%}} {{% /section %}}
+* [**Thinking**](/docs/live-api/thinking) {{% badge label=Supported (configurable) type="supported" /%}} {{% /section %}}
+* [**Live API**](/docs/live-api) {{% badge type="supported" /%}} {{% /section %}}
+"""
+
+    metadata = updater.parse_model_metadata(model_markdown, model_id)
+    assert metadata is not None
+    assert metadata["input_modalities"] == ["text", "image", "audio", "video"]
+    assert metadata["output_modalities"] == ["text", "audio"]
+    assert metadata["supports_realtime"] is True
+    assert metadata["supports_streaming"] is True
+    assert metadata["supports_reasoning"] is True
+    assert metadata["supports_thinking_level"] is True
+    assert metadata["thinking_level_values"] == ["minimal", "low", "medium", "high"]
+
+    model = updater.base_model(
+        model_id, updater.template_for(model_id), (0.75, 4.5, 0)
+    )
+    metadata["source_url"] = "https://ai.google.dev/gemini-api/docs/models/example"
+    updater.apply_model_metadata(model, metadata)
+    assert model["supports_realtime"] is True
+    assert model["supports_streaming"] is True
+    assert model["supports_audio_input"] is True
+    assert model["supports_audio_output"] is True
+    assert model["supports_vision"] is True
+    assert model["supports_thinking_level"] is True
+    assert model["thinking_level_values"] == ["minimal", "low", "medium", "high"]
+    assert model["extra"]["realtime_api"] is True
+
+
 def test_google_model_token_limits_are_read_from_matching_model_pages():
     model_markdown = """## Gemini 3.8 Flash TTS
 
