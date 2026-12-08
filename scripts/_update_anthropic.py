@@ -60,6 +60,118 @@ def anthropic_tool_search_support(model_id: str) -> bool | None:
     return None
 
 
+# Reasoning effort values, derived from Anthropic's official Effort page
+# (https://platform.claude.com/docs/en/build-with-claude/effort): the page's
+# Availability section enumerates the models that support effort, and its
+# effort-levels table names the models that additionally support the `xhigh`
+# and `max` levels. Every supporting model accepts the base levels, so the
+# per-model values are derived from those two lists rather than maintained
+# by hand (a hand-written list is how "adaptive" -- a thinking mode, not an
+# effort level -- once landed in claude-fable-5's values).
+EFFORT_SOURCE = "https://platform.claude.com/docs/en/build-with-claude/effort"
+_EFFORT_BASE_VALUES = ("low", "medium", "high")
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort_names(text: str) -> list[str]:
+    """Split an "Available on Claude A, Claude B, and Claude C" enumeration."""
+    import re
+
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    names = []
+    for part in text.split(","):
+        for piece in part.split(" and "):
+            name = piece.strip().removeprefix("and ").strip()
+            if name:
+                names.append(name)
+    return names
+
+
+def parse_effort_support(markdown: str) -> dict[str, list[str]]:
+    """Derive per-model reasoning effort values from the Effort page markdown.
+
+    Returns {model_id: [values]} for every model the page lists as
+    supporting effort. Raises ValueError when the page does not carry the
+    expected tables, so a docs restructure stops the refresh instead of
+    silently keeping stale values.
+    """
+    import re
+
+    level_names: dict[str, list[str]] = {}
+    for level in _EFFORT_LEVELS:
+        match = re.search(rf"^\| `{level}` \| ([^|]*)\|", markdown, re.MULTILINE)
+        if match is None:
+            raise ValueError(f"effort level row not found: {level}")
+        available = re.search(r"Available on (.+)$", match.group(1).strip())
+        if available is None:
+            if level in ("xhigh", "max"):
+                raise ValueError(f"effort level row lists no models: {level}")
+            level_names[level] = []
+            continue
+        level_names[level] = _effort_names(available.group(1).strip().removesuffix("."))
+
+    availability = re.search(
+        r"^## Availability\b(.*?)(?=^## |\Z)", markdown, re.MULTILINE | re.DOTALL
+    )
+    if availability is None:
+        raise ValueError("effort availability section not found")
+    row = re.search(
+        r"^\| Available \| All supported platforms \| (.*) \|$",
+        availability.group(1),
+        re.MULTILINE,
+    )
+    if row is None:
+        raise ValueError("effort Messages API availability row not found")
+    supported = _effort_names(row.group(1))
+    if not supported:
+        raise ValueError("effort availability lists no models")
+
+    support: dict[str, list[str]] = {}
+    for name in supported:
+        values = list(_EFFORT_BASE_VALUES)
+        if name in level_names["xhigh"]:
+            values.append("xhigh")
+        if name in level_names["max"]:
+            values.append("max")
+        support[_model_id(name)] = values
+    for level in ("xhigh", "max"):
+        unknown = [name for name in level_names[level] if name not in supported]
+        if unknown:
+            raise ValueError(
+                f"effort {level} lists models missing from availability: {unknown}"
+            )
+    return support
+
+
+def fetch_effort_support(fetcher=None) -> dict[str, list[str]]:
+    """Fetch and parse the official Effort page."""
+    fetch_fn = fetcher or fetch
+    return parse_effort_support(fetch_fn(EFFORT_SOURCE + ".md"))
+
+
+def anthropic_effort_values(
+    model_id: str, support: dict[str, list[str]]
+) -> list[str] | None:
+    """Return the derived effort values for a model, or None if unsupported."""
+    values = support.get(model_id)
+    return list(values) if values is not None else None
+
+
+def apply_effort_support(model: dict, support: dict[str, list[str]]) -> None:
+    """Apply the Effort-page derivation to one catalog record."""
+    values = anthropic_effort_values(str(model.get("model_id", "")), support)
+    if values is None:
+        if model.get("supports_reasoning_effort"):
+            model["supports_reasoning_effort"] = False
+            model.pop("reasoning_effort_values", None)
+        return
+    model["supports_reasoning_effort"] = True
+    model["reasoning_effort_values"] = values
+    control = model.get("thinking_control")
+    if isinstance(control, dict) and control.get("kind") == "effort":
+        control["values"] = list(values)
+
+
 def base(
     *,
     model_id: str,
@@ -511,6 +623,7 @@ def build() -> list[dict]:
     discovered = discover_pricing(fetch(SOURCE_PRICING))
     if not discovered:
         raise RuntimeError("Anthropic pricing table not found; refusing to overwrite")
+    effort_support = fetch_effort_support()
     previous = {}
     if OUT.exists():
         previous = {
@@ -597,6 +710,10 @@ def build() -> list[dict]:
                 "min": 1024,
                 "max": model.get("max_output_tokens") or 128000,
             }
+    # Reasoning effort values come from the official Effort page, applied
+    # last so they replace the template defaults and reconciled lists.
+    for model in models:
+        apply_effort_support(model, effort_support)
     return dedupe_model_ids(models)
 
 

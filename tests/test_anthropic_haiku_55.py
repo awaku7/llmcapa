@@ -147,6 +147,11 @@ def test_anthropic_refresh_reconciles_stale_haiku_55_data(monkeypatch, tmp_path)
     }
     monkeypatch.setattr(_update_anthropic, "OUT", path)
     monkeypatch.setattr(_update_anthropic, "fetch", lambda _: "offline")
+    monkeypatch.setattr(
+        _update_anthropic,
+        "fetch_effort_support",
+        lambda: {"claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"]},
+    )
     monkeypatch.setattr(_update_anthropic, "discover_pricing", lambda _: [row])
 
     refreshed = _update_anthropic.build()
