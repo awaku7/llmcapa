@@ -113,6 +113,14 @@ def test_anthropic_refresh_repairs_stale_52_records_and_adds_computer_use(
     monkeypatch.setattr(_update_anthropic, "fetch", lambda _: "official pricing")
     monkeypatch.setattr(
         _update_anthropic,
+        "fetch_effort_support",
+        lambda: {
+            "claude-fable-5-2": ["low", "medium", "high", "xhigh", "max"],
+            "claude-mythos-5-2": ["low", "medium", "high", "xhigh", "max"],
+        },
+    )
+    monkeypatch.setattr(
+        _update_anthropic,
         "discover_pricing",
         lambda _: [
             {
