@@ -29,6 +29,7 @@ class Feature(str, Enum):
     LLMC_FEAT_REASONING_EFFORT = "reasoning_effort"
     LLMC_FEAT_REASONING_MODE = "reasoning_mode"
     LLMC_FEAT_TOOL_SEARCH = "tool_search"
+    LLMC_FEAT_SERVER_COMPACTION = "server_compaction"
     LLMC_FEAT_THINKING_BUDGET = "thinking_budget"
     LLMC_FEAT_THINKING_LEVEL = "thinking_level"
     LLMC_FEAT_MULTIMODAL = "multimodal"
@@ -844,6 +845,14 @@ class Capability:
     tool_search: ToolSearchCapability | None = None
     # Appended after all existing fields for positional compatibility.
     supports_interactions_api: bool | None = None
+    # Appended after all existing fields for positional compatibility.
+    # Server-side conversation compaction (the provider summarizes the
+    # history on its side). ``None`` means unknown. The forms list names
+    # the invocation forms: "threshold" (fires automatically inside a
+    # normal request at a configured token threshold) and "on_demand"
+    # (the application calls it explicitly).
+    supports_server_compaction: bool | None = None
+    server_compaction_forms: list[str] | None = None
 
     def supports(self, feature: Feature | str) -> bool | None:
         """Return True if the model supports the given feature.
@@ -851,7 +860,7 @@ class Capability:
         Accepts short names such as "vision", "json_mode",
         "function_calling", "json_schema", "streaming", "reasoning",
         "chat_completion", "responses_api", "interactions_api", "multimodal",
-        "reasoning_effort", "reasoning_mode", "tool_search",
+        "reasoning_effort", "reasoning_mode", "tool_search", "server_compaction",
         "thinking_budget", "fim",
         or a modality such as "image", "audio", "video", "embedding",
         "rerank", or "decision".
@@ -1294,6 +1303,10 @@ class Capability:
             d.pop("supports_tool_search", None)
         if self.supports_interactions_api is None:
             d.pop("supports_interactions_api", None)
+        if self.supports_server_compaction is None:
+            d.pop("supports_server_compaction", None)
+        if d.get("server_compaction_forms") is None:
+            d.pop("server_compaction_forms", None)
         if self.supports_reasoning_mode is None:
             d.pop("supports_reasoning_mode", None)
         if d.get("thinking_budget_values") is None:

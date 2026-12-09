@@ -1546,6 +1546,31 @@ def load_price_map() -> dict[str, dict]:
     return merge_price_maps(*maps)
 
 
+def apply_server_compaction(models: list[dict]) -> None:
+    """Mark server-side compaction for Azure OpenAI models.
+
+    Azure OpenAI offers the same Responses compaction as OpenAI (the
+    inline ``context_management`` threshold form and the standalone
+    ``/responses/compact`` endpoint). Only records published by Azure
+    OpenAI itself qualify; third-party models hosted on Foundry keep
+    the flag unset even when their Foundry endpoint speaks Responses
+    (owner decision, 2026-12-09). Runs after
+    :func:`set_azure_foundry_host_provider`, which preserves the
+    publisher in ``extra["upstream_provider"]``.
+    """
+    for model in models:
+        extra = model.get("extra") or {}
+        if (
+            extra.get("upstream_provider") == "azure-openai"
+            and model.get("supports_responses_api") is True
+        ):
+            model["supports_server_compaction"] = True
+            model["server_compaction_forms"] = ["threshold", "on_demand"]
+        elif model.get("supports_server_compaction"):
+            model["supports_server_compaction"] = False
+            model.pop("server_compaction_forms", None)
+
+
 def main() -> None:
     import subprocess
     import sys
@@ -1674,6 +1699,7 @@ def main() -> None:
     for model in models:
         set_azure_foundry_host_provider(model)
     reconcile_computer_use(models)
+    apply_server_compaction(models)
 
     models.sort(key=sort_key)
 

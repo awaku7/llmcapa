@@ -439,6 +439,24 @@ def preserve_curated_decision(old: dict, refreshed: dict) -> dict:
     return refreshed
 
 
+def apply_server_compaction(models: list[dict]) -> None:
+    """Mark server-side compaction from Responses API support.
+
+    OpenAI documents compaction (the inline ``context_management``
+    threshold form and the standalone ``/responses/compact`` endpoint)
+    for the Responses API without scoping it per model, so the
+    provider-level rule applies it to every Responses-capable model
+    (owner decision, 2026-12-09).
+    """
+    for model in models:
+        if model.get("supports_responses_api") is True:
+            model["supports_server_compaction"] = True
+            model["server_compaction_forms"] = ["threshold", "on_demand"]
+        elif model.get("supports_server_compaction"):
+            model["supports_server_compaction"] = False
+            model.pop("server_compaction_forms", None)
+
+
 def main() -> None:
     index = fetch(MODELS_URL)
     pricing_markdown = fetch(PRICING_URL)
@@ -545,6 +563,7 @@ def main() -> None:
     for old in current.get("models", []):
         if old.get("model_id") not in seen:
             updated.append(old)
+    apply_server_compaction(updated)
     updated.sort(key=lambda x: x.get("model_id", ""))
     payload = json.dumps({"models": updated}, ensure_ascii=False, indent=2) + "\n"
     DATA.write_bytes(payload.replace("\n", "\r\n").encode("utf-8"))
