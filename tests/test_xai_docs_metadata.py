@@ -281,7 +281,7 @@ class _FakeResponse:
     def __init__(self, body: bytes) -> None:
         self._body = body
 
-    def __enter__(self) -> "_FakeResponse":
+    def __enter__(self):
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -296,7 +296,7 @@ def test_fetch_docs_retries_incomplete_reads(monkeypatch) -> None:
 
     calls = {"n": 0}
 
-    def flaky_urlopen(req, timeout=0, context=None):  # noqa: ANN001, ANN202
+    def flaky_urlopen(req, timeout=0, context=None):
         calls["n"] += 1
         if calls["n"] < 3:
             raise http.client.IncompleteRead(b"# Grok 4.7\n\n**Model name", None)
@@ -310,7 +310,7 @@ def test_fetch_docs_retries_incomplete_reads(monkeypatch) -> None:
 def test_fetch_docs_gives_up_on_persistent_incomplete_reads(monkeypatch) -> None:
     import http.client
 
-    def always_incomplete(req, timeout=0, context=None):  # noqa: ANN001, ANN202
+    def always_incomplete(req, timeout=0, context=None):
         raise http.client.IncompleteRead(b"prefix only", None)
 
     monkeypatch.setattr(_update_xai, "urlopen", always_incomplete)
