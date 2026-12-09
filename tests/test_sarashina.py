@@ -31,7 +31,6 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert "sarashina" in llmcapa.providers()
     models = llmcapa.list_models(provider="sarashina")
     assert {model.model_id for model in models} == CURRENT_MODELS | {
-        "sarashina3-mini",
         "sarashina3-translate",
     }
     assert all(model.provider == "sarashina" for model in models)
@@ -126,11 +125,10 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert legacy_translate.extra["requests_per_minute"] == 30
 
 
-def test_sarashina_discontinued_mini_is_marked_deprecated() -> None:
-    mini = llmcapa.get("sarashina3-mini", provider="sarashina")
-    assert mini.deprecated is True
-    assert mini.extra["discontinued_on"] == "2026-11-27"
-    assert mini.extra["successor_model_id"] == "sarashina3.2-mini-thinking"
+def test_sarashina_discontinued_mini_is_not_in_catalog() -> None:
+    # Discontinued (deprecated) models are removed from the catalogs.
+    with pytest.raises(llmcapa.ModelNotFoundError):
+        llmcapa.get("sarashina3-mini", provider="sarashina")
 
 
 def _fixture_pages() -> dict[str, str]:

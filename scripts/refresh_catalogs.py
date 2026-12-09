@@ -27,6 +27,30 @@ DATA_DIR = ROOT / "src" / "llmcapa" / "data"
 # that file is refreshed (validated, staged, rolled back) together with
 # the Hugging Face catalog and with no other provider.
 MASTERS_RELATIVE_PATH = "src/llmcapa/_masters.py"
+# Models dropped as deprecated are remembered here, keyed by the catalog
+# that retired them, so gateway catalogs can drop the same models too.
+RETIRED_MODELS_PATH = Path(__file__).with_name("retired_models.json")
+# Gateway catalogs do not always prefix models with the maker's catalog
+# name (OpenRouter uses "mistralai", "x-ai", ...). Resolve those
+# prefixes to catalog names before consulting the retirement records;
+# this mirrors the provider aliases in llmcapa.registry.
+GATEWAY_MAKER_ALIASES = {
+    "alibaba": "qwen",
+    "bedrock": "amazon",
+    "claude": "anthropic",
+    "dashscope": "qwen",
+    "deepseek-ai": "deepseek",
+    "gemini": "google",
+    "google-ai": "google",
+    "grok": "xai",
+    "kimi": "moonshot",
+    "meta-llama": "meta",
+    "mistralai": "mistral",
+    "moonshotai": "moonshot",
+    "open-ai": "openai",
+    "x-ai": "xai",
+}
+RETIRED_RELATIVE_PATH = "scripts/retired_models.json"
 DEFAULT_OUTPUT = ROOT / "outputs" / "catalog_refresh"
 CATALOG_FILENAME_OVERRIDES = {
     "azure-foundry": "azure_foundry.json",
@@ -137,6 +161,137 @@ def retain_unlisted_models(
         row["extra"] = extra
         rows.append(row)
     return len(missing)
+
+
+def drop_deprecated_models(catalog: dict[str, Any]) -> list[str]:
+    """Remove rows marked deprecated; retired models leave the catalog.
+
+    Catalogs keep only models their provider still offers. A row whose
+    own record says it is deprecated is dropped on refresh instead of
+    being carried forward (or retained) forever. Returns the dropped
+    model ids so the caller can record them as retired.
+    """
+    rows = catalog.get("models")
+    if not isinstance(rows, list):
+        return []
+    kept = [row for row in rows if row.get("deprecated") is not True]
+    dropped = [row["model_id"] for row in rows if row.get("deprecated") is True]
+    if dropped:
+        catalog["models"] = kept
+    return dropped
+
+
+def load_retired_models(path: Path = RETIRED_MODELS_PATH) -> dict[str, list[str]]:
+    """Read the retired-model tombstones, keyed by retiring catalog."""
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        provider: sorted(model_ids)
+        for provider, model_ids in payload.items()
+        if isinstance(model_ids, list)
+    }
+
+
+def save_retired_models(
+    retired: dict[str, list[str]], path: Path = RETIRED_MODELS_PATH
+) -> None:
+    payload = {
+        provider: sorted(set(model_ids))
+        for provider, model_ids in sorted(retired.items())
+        if model_ids
+    }
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _prefixed_gateway_row_retired(
+    row: dict[str, Any], retired: dict[str, list[str]]
+) -> bool:
+    """Whether a "maker/model" gateway row serves a retired model."""
+    maker, sep, model_id = str(row.get("model_id", "")).partition("/")
+    if not sep:
+        return False
+    maker = GATEWAY_MAKER_ALIASES.get(maker, maker)
+    retired_ids = retired.get(maker, [])
+    if model_id in retired_ids:
+        return True
+    # Variant rows (e.g. OpenRouter's ":batch") carry the model they
+    # actually serve in extra.canonical_slug; a variant of a retired
+    # model is retired too. The reverse does not hold: a variant whose
+    # canonical model is a live dated snapshot stays, even when a bare
+    # alias id was retired.
+    extra = row.get("extra")
+    slug = extra.get("canonical_slug") if isinstance(extra, dict) else None
+    if isinstance(slug, str):
+        slug_maker, slug_sep, slug_id = slug.partition("/")
+        if (
+            slug_sep
+            and GATEWAY_MAKER_ALIASES.get(slug_maker, slug_maker) == maker
+            and slug_id in retired_ids
+        ):
+            return True
+    return False
+
+
+def drop_retired_gateway_models(
+    catalog: dict[str, Any],
+    provider: str,
+    retired: dict[str, list[str]],
+) -> list[str]:
+    """Drop gateway rows whose maker retired the underlying model.
+
+    Vercel rows name their maker model in ``extra.native_model_id``;
+    resale catalogs (OpenRouter, Novita, Together, Modellix media) use
+    ``maker/model`` ids; Bedrock's ``anthropic.*`` rows map to Anthropic
+    catalog ids. A row is dropped only when its maker model is recorded
+    as retired, never merely because it is absent from the maker's
+    catalog.
+    """
+    rows = catalog.get("models")
+    if not isinstance(rows, list) or not retired:
+        return []
+    if provider == "vercel":
+        retired_ids = {model_id for ids in retired.values() for model_id in ids}
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            extra = row.get("extra")
+            native = extra.get("native_model_id") if isinstance(extra, dict) else None
+            if native in retired_ids:
+                return True
+            # Only a few rows carry native_model_id (the vercel updater
+            # sets it just for thinking-control rows); the rest identify
+            # their maker in the "maker/model" id itself.
+            return _prefixed_gateway_row_retired(row, retired)
+
+    elif provider in ("openrouter", "novita", "together", "modellix_media"):
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            return _prefixed_gateway_row_retired(row, retired)
+
+    elif provider == "amazon":
+        anthropic_retired = set(retired.get("anthropic", []))
+        if not anthropic_retired:
+            return []
+        try:
+            from _update_amazon import _anthropic_catalog_id
+        except ImportError:  # pragma: no cover - package-style import
+            from scripts._update_amazon import _anthropic_catalog_id
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            model_id = row["model_id"]
+            return model_id.startswith("anthropic.") and (
+                _anthropic_catalog_id(model_id) in anthropic_retired
+            )
+
+    else:
+        return []
+    dropped = [row["model_id"] for row in rows if is_retired(row)]
+    if dropped:
+        catalog["models"] = [row for row in rows if not is_retired(row)]
+    return dropped
 
 
 def _has_authoritative_hf_pipeline_change(
@@ -322,7 +477,9 @@ def _protect_known_pricing(
 
 
 def validate_refreshed_catalog(
-    previous: dict[str, Any], updated: dict[str, Any]
+    previous: dict[str, Any],
+    updated: dict[str, Any],
+    allowed_removals: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Reject incomplete records or loss of previously documented capabilities.
 
@@ -332,6 +489,9 @@ def validate_refreshed_catalog(
     """
     old = model_index(previous)
     new = model_index(updated)
+    # model_index keys are lowercased; the dropped ids keep their
+    # original case (e.g. "Phi-4"), so compare case-insensitively.
+    allowed = {model_id.lower() for model_id in allowed_removals}
     for model_id, row in new.items():
         for field in ("pricing", "extra"):
             if row.get(field) is not None and not isinstance(row[field], dict):
@@ -344,6 +504,13 @@ def validate_refreshed_catalog(
     for model_id, previous_row in old.items():
         refreshed = new.get(model_id)
         if refreshed is None:
+            if previous_row.get("deprecated") is True or model_id in allowed:
+                # Deprecated rows are dropped on refresh by policy; their
+                # disappearance is the one reviewed removal. The caller
+                # passes the ids this refresh itself dropped (newly
+                # deprecated rows and gateway rows swept because their
+                # maker retired them) as allowed removals.
+                continue
             # An omitted row is not evidence of retirement. Preserve the
             # existing catalog until an explicit, reviewed removal is made.
             raise ValueError(f"{model_id}: model disappeared from provider catalog")
@@ -572,6 +739,7 @@ def validate_staged_catalogs(
     resumable_paths = catalog_paths | {
         "scripts/refresh_catalogs.py",
         MASTERS_RELATIVE_PATH,
+        RETIRED_RELATIVE_PATH,
         "src/llmcapa/registry.py",
         "src/llmcapa/_catalog_index.py",
         "src/llmcapa/_temporary_cache.py",
@@ -711,9 +879,20 @@ def run_provider(
         updated = load_catalog(path)
         retained = retain_unlisted_models(previous, updated)
         fallbacks = preserve_known_capabilities(previous, updated)
+        retired = load_retired_models(RETIRED_MODELS_PATH)
+        dropped_ids = drop_deprecated_models(updated)
+        retired_dirty = False
+        if dropped_ids:
+            retired_key = Path(catalog_filename(provider)).stem
+            retired[retired_key] = sorted(
+                set(retired.get(retired_key, [])) | set(dropped_ids)
+            )
+            retired_dirty = True
+        swept_ids = drop_retired_gateway_models(updated, provider, retired)
+        dropped = len(dropped_ids) + len(swept_ids)
         raw_updated = json.loads(path.read_text(encoding="utf-8"))
         saved = raw_updated
-        if retained or fallbacks:
+        if retained or fallbacks or dropped:
             if is_hf_overlay(raw_updated):
                 source = json.loads(
                     (path.parent / "huggingface.json").read_text(encoding="utf-8")
@@ -723,17 +902,25 @@ def run_provider(
                 )
             else:
                 saved = updated
-        if relative_path in touched or retained or fallbacks:
+        if relative_path in touched or retained or fallbacks or dropped:
             path.write_bytes(serialize_json(saved).encode("utf-8"))
-        if retained or fallbacks:
+        if retained or fallbacks or dropped:
             with log_path.open("a", encoding="utf-8") as log:
                 log.write("\nRefresh safety fallbacks applied:")
-                log.write(f" retained_rows={retained}; capability_rows={fallbacks}.\n")
+                log.write(
+                    f" retained_rows={retained}; capability_rows={fallbacks};"
+                    f" dropped_deprecated_rows={dropped}.\n"
+                )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
-        validate_refreshed_catalog(previous, updated)
+        validate_refreshed_catalog(previous, updated, set(dropped_ids) | set(swept_ids))
         diff = compare_catalogs(previous, updated)
-        if relative_path in touched and any(diff.values()):
+        if any(diff.values()):
+            # Stage on the final validated diff, not on the updater's
+            # touched set: refresh's own processing (retention, the
+            # retirement sweep) can change a catalog the updater left
+            # byte-identical, and an unstaged write would be rolled
+            # back by the finally block.
             subprocess.run(["git", "add", "--", relative_path], cwd=ROOT, check=True)
         if masters_touched:
             # Stage the master table together with the catalog: the
@@ -741,6 +928,13 @@ def run_provider(
             # unstaged would discard the tags the new catalog references.
             subprocess.run(
                 ["git", "add", "--", MASTERS_RELATIVE_PATH], cwd=ROOT, check=True
+            )
+        if retired_dirty:
+            # Same staging rule as the master table: an unstaged
+            # tombstone file would be rolled back by the finally block.
+            save_retired_models(retired, RETIRED_MODELS_PATH)
+            subprocess.run(
+                ["git", "add", "--", RETIRED_RELATIVE_PATH], cwd=ROOT, check=True
             )
         status["status"] = (
             "updated" if any(diff.values()) or masters_touched else "unchanged"
@@ -816,6 +1010,26 @@ def write_reports(
     return summary["totals"]
 
 
+# Providers whose catalogs resell other makers' models. In an
+# all-provider refresh they run last, so the retirement sweep sees
+# every tombstone recorded during the same run (Amazon runs first
+# among them because the other gateways also consume its records).
+GATEWAY_PROVIDER_ORDER = (
+    "amazon",
+    "modellix_media",
+    "novita",
+    "openrouter",
+    "together",
+    "vercel",
+)
+
+
+def provider_refresh_order(providers: list[str]) -> list[str]:
+    gateways = [p for p in GATEWAY_PROVIDER_ORDER if p in providers]
+    makers = sorted(p for p in providers if p not in GATEWAY_PROVIDER_ORDER)
+    return makers + gateways
+
+
 def refresh(
     selected_provider: str,
     timeout_seconds: int,
@@ -843,7 +1057,9 @@ def refresh(
         raise ValueError(f"unknown provider: {selected_provider}")
 
     providers = (
-        sorted(PROVIDER_SCRIPTS) if selected_provider == "all" else [selected_provider]
+        provider_refresh_order(sorted(PROVIDER_SCRIPTS))
+        if selected_provider == "all"
+        else [selected_provider]
     )
     statuses = []
     for index, provider in enumerate(providers, 1):

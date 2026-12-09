@@ -112,7 +112,7 @@ def test_openrouter_decision_route_is_scoped_to_the_alpha_endpoint():
 
 def test_decision_model_is_not_replaced_by_a_text_model():
     decision = llmcapa.get("jev-1.13.0", provider="typesafe")
-    text = llmcapa.get("gpt-4o", provider="openai")
+    text = llmcapa.get("gpt-5.2", provider="openai")
 
     assert decision.can_be_replaced_by(text) is False
 

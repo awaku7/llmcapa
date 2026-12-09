@@ -224,14 +224,9 @@ def detail(path: str) -> dict:
     effort_values = parse_reasoning_effort_values(text)
     if effort_values:
         entry["reasoning_effort_values"] = effort_values
-    # OpenAI's o-series pages do not consistently repeat the enum, but the
-    # official o-series documentation/API uses the same three levels.
-    if (
-        entry["supports_reasoning"]
-        and "reasoning_effort_values" not in entry
-        and re.match(r"^o(?:1|3|4)(?:-|$)", mid)
-    ):
-        entry["reasoning_effort_values"] = ["low", "medium", "high"]
+    # No fallback values: the o-series model pages do not state the enum
+    # and no official source lists it per model, so models whose page does
+    # not document values stay unset instead of receiving guessed levels.
     # Keep the boolean capability flag in sync with the discovered values.
     # Previously values were written without setting this flag, causing
     # reasoning-capable OpenAI models (for example gpt-6-astra) to report

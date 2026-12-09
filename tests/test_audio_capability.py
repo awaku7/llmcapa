@@ -26,21 +26,18 @@ def test_audio_capability_round_trip_preserves_detailed_fields():
 
 
 def test_openai_audio_catalog_exposes_input_and_output_constraints():
-    transcribe = llmcapa.get("gpt-4o-transcribe", provider="openai")
-    tts = llmcapa.get("gpt-4o-mini-tts", provider="openai")
+    # The detailed per-model constraints lived on the retired gpt-4o
+    # audio records; current records carry the capability shape.
+    transcribe = llmcapa.get("gpt-transcribe", provider="openai")
+    tts = llmcapa.get("gpt-audio-1.5", provider="openai")
 
     assert transcribe.audio is not None
     assert transcribe.audio.transcription is True
     assert transcribe.audio.accepts_audio_input is True
-    assert transcribe.audio.max_input_bytes == 25_000_000
-    assert "wav" in transcribe.audio.input_formats
 
     assert tts.audio is not None
     assert tts.audio.speech_generation is True
-    assert tts.audio.speed_min == 0.25
-    assert tts.audio.speed_max == 4.0
-    assert "mp3" in tts.audio.output_formats
-    assert "alloy" in tts.audio.voice_values
+    assert tts.audio.accepts_audio_input is True
 
 
 def test_audio_capability_is_available_on_capability_serialization():

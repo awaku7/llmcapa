@@ -165,14 +165,14 @@ def test_no_duplicate_model_ids_within_each_provider_file():
 # lookup
 # ----------------------------------------------------------------------
 def test_get_by_id():
-    cap = llmcapa.get("gpt-4o")
+    cap = llmcapa.get("gpt-5.2")
     assert cap.provider == "openai"
-    assert cap.context_window > 0  # 131072 as of latest data
+    assert cap.context_window > 0
 
 
 def test_get_by_alias():
-    cap = llmcapa.get("gpt-4o-2024-08-06")
-    assert cap.model_id == "gpt-4o"
+    cap = llmcapa.get("gpt-5.2-2025-12-11")
+    assert cap.model_id == "gpt-5.2"
 
 
 def test_rosalind_models_are_bundled_as_approval_gated_pricing_only_records():
@@ -640,9 +640,9 @@ def test_get_with_provider():
 
 def test_get_without_provider_returns_first():
     """get(model_id) without provider should return the first-registered version."""
-    cap = llmcapa.get("deepseek/deepseek-v3.2")
-    # native deepseek file should win over novita for unqualified lookup
-    assert cap.provider in ("deepseek", "openrouter")
+    cap = llmcapa.get("gpt-5.2")
+    # the native openai record should win over the gateway/host copies
+    assert cap.provider == "openai"
 
 
 def test_provider_native_id_overrides_huggingface_alias() -> None:
@@ -721,11 +721,11 @@ def test_google_gemini_provider_alias_and_strict_scope(monkeypatch) -> None:
 
 def test_find_model_across_providers() -> None:
     """find_model returns all (provider, Capability) tuples for a model_id."""
-    results = llmcapa.find_model("gpt-4o")
+    results = llmcapa.find_model("gpt-5.2")
     assert len(results) >= 1
     providers_found = {p for p, _ in results}
     assert "openai" in providers_found
-    assert all(c.model_id.lower() == "gpt-4o" for _, c in results)
+    assert all(c.model_id.lower() == "gpt-5.2" for _, c in results)
 
 
 def test_list_models_with_alias() -> None:

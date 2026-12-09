@@ -77,6 +77,6 @@ def test_laya_checkpoint_context_windows_and_metadata():
 
 def test_laya_is_not_a_text_model_replacement():
     decision = llmcapa.get("laya", provider="laya")
-    text = llmcapa.get("gpt-4o", provider="openai")
+    text = llmcapa.get("gpt-5.2", provider="openai")
 
     assert decision.can_be_replaced_by(text) is False

@@ -191,6 +191,16 @@ def test_resume_accepts_staged_master_table():
     )
 
 
+def test_resume_accepts_staged_retired_models_file():
+    refresh.validate_staged_catalogs(
+        {"scripts/retired_models.json"}, allow_staged_catalogs=True
+    )
+    with pytest.raises(ValueError, match="unrelated staged changes"):
+        refresh.validate_staged_catalogs(
+            {"scripts/unrelated.py"}, allow_staged_catalogs=True
+        )
+
+
 def _run_provider_with_fake_updater(tmp_path, monkeypatch, provider, filename, touched):
     monkeypatch.setattr(refresh, "ROOT", tmp_path)
     data_dir = tmp_path / "src" / "llmcapa" / "data"
@@ -1097,3 +1107,286 @@ def test_refresh_keeps_refreshed_zero_indexed_profile():
     assert refresh.preserve_known_capabilities(previous, updated) == 0
     assert updated["models"][0]["video"] == 0
     refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_drop_deprecated_models_removes_only_deprecated_rows():
+    catalog = {
+        "models": [
+            {"model_id": "kept-current"},
+            {"model_id": "kept-unmarked", "deprecated": False},
+            {"model_id": "dropped", "deprecated": True},
+        ]
+    }
+    assert refresh.drop_deprecated_models(catalog) == ["dropped"]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "kept-current",
+        "kept-unmarked",
+    ]
+    assert refresh.drop_deprecated_models(catalog) == []
+
+
+def test_drop_deprecated_models_handles_catalog_without_models():
+    assert refresh.drop_deprecated_models({"provider": "overlay"}) == []
+
+
+def test_retired_models_round_trip(tmp_path):
+    path = tmp_path / "retired_models.json"
+    refresh.save_retired_models({"openai": ["gpt-4o", "gpt-4", "gpt-4o"]}, path)
+    assert refresh.load_retired_models(path) == {"openai": ["gpt-4", "gpt-4o"]}
+    assert refresh.load_retired_models(tmp_path / "missing.json") == {}
+
+
+def _valid_row(model_id, **overrides):
+    row = {"model_id": model_id, "context_window": 100, "max_output_tokens": 10}
+    row.update(overrides)
+    return row
+
+
+def test_validate_allows_removal_when_refresh_marks_model_deprecated():
+    # A model that was active in the previous catalog and is marked
+    # deprecated by this refresh is dropped before validation; the
+    # disappearance must be allowed from the refresh's own evidence.
+    previous = {"models": [_valid_row("newly-retired"), _valid_row("stays")]}
+    refreshed = {
+        "models": [
+            _valid_row("newly-retired", deprecated=True),
+            _valid_row("stays"),
+        ]
+    }
+    dropped = refresh.drop_deprecated_models(refreshed)
+    assert dropped == ["newly-retired"]
+    refresh.validate_refreshed_catalog(previous, refreshed, set(dropped))
+
+
+def test_validate_allows_newly_deprecated_removal_with_mixed_case_id():
+    # model_index lowercases ids while the drop returns original case.
+    previous = {"models": [_valid_row("Phi-4"), _valid_row("stays")]}
+    refreshed = {"models": [_valid_row("Phi-4", deprecated=True), _valid_row("stays")]}
+    dropped = refresh.drop_deprecated_models(refreshed)
+    assert dropped == ["Phi-4"]
+    refresh.validate_refreshed_catalog(previous, refreshed, set(dropped))
+
+
+def test_validate_rejects_newly_deprecated_removal_without_evidence():
+    previous = {"models": [_valid_row("newly-retired"), _valid_row("stays")]}
+    refreshed = {"models": [_valid_row("stays")]}
+    with pytest.raises(ValueError, match="model disappeared"):
+        refresh.validate_refreshed_catalog(previous, refreshed)
+
+
+def test_drop_retired_gateway_models_vercel_uses_native_model_id():
+    catalog = {
+        "models": [
+            {
+                "model_id": "claude-sonnet-4-5",
+                "extra": {"native_model_id": "claude-sonnet-4-5"},
+            },
+            {"model_id": "gpt-5.2", "extra": {"native_model_id": "gpt-5.2"}},
+            {"model_id": "no-native"},
+        ]
+    }
+    retired = {"anthropic": ["claude-sonnet-4-5"]}
+    assert refresh.drop_retired_gateway_models(catalog, "vercel", retired) == [
+        "claude-sonnet-4-5"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == ["gpt-5.2", "no-native"]
+
+
+def test_drop_retired_gateway_models_openrouter_uses_maker_prefix():
+    catalog = {
+        "models": [
+            {"model_id": "openai/gpt-4o"},
+            {"model_id": "openai/gpt-5.2"},
+            {"model_id": "anthropic/claude-sonnet-4-5"},
+        ]
+    }
+    retired = {"openai": ["gpt-4o"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "openai/gpt-4o"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "openai/gpt-5.2",
+        "anthropic/claude-sonnet-4-5",
+    ]
+
+
+def test_drop_retired_gateway_models_resolves_maker_aliases():
+    catalog = {
+        "models": [
+            {"model_id": "mistralai/mistral-large-2512"},
+            {"model_id": "x-ai/grok-4"},
+            {"model_id": "mistralai/mistral-medium-3-6"},
+        ]
+    }
+    retired = {"mistral": ["mistral-large-2512"], "xai": ["grok-4"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "mistralai/mistral-large-2512",
+        "x-ai/grok-4",
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "mistralai/mistral-medium-3-6"
+    ]
+
+
+def test_drop_retired_gateway_models_resolves_variant_canonical_slug():
+    catalog = {
+        "models": [
+            {
+                "model_id": "mistralai/codestral-2508:batch",
+                "extra": {"canonical_slug": "mistralai/codestral-2508"},
+            },
+            {
+                "model_id": "openai/gpt-5-mini:batch",
+                "extra": {"canonical_slug": "openai/gpt-5-mini-2025-08-07"},
+            },
+            {
+                "model_id": "openai/gpt-4o:batch",
+                "extra": {"canonical_slug": "openai/gpt-4o"},
+            },
+        ]
+    }
+    retired = {"mistral": ["codestral-2508"], "openai": ["gpt-4o", "gpt-5-mini"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "mistralai/codestral-2508:batch",
+        "openai/gpt-4o:batch",
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == ["openai/gpt-5-mini:batch"]
+
+
+def test_drop_retired_gateway_models_amazon_uses_anthropic_counterpart():
+    catalog = {
+        "models": [
+            {"model_id": "anthropic.claude-sonnet-4-20250514-v1:0"},
+            {"model_id": "anthropic.claude-sonnet-4-6"},
+            {"model_id": "amazon.nova-2-lite-v1"},
+        ]
+    }
+    retired = {"anthropic": ["claude-sonnet-4"]}
+    assert refresh.drop_retired_gateway_models(catalog, "amazon", retired) == [
+        "anthropic.claude-sonnet-4-20250514-v1:0"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "anthropic.claude-sonnet-4-6",
+        "amazon.nova-2-lite-v1",
+    ]
+
+
+def test_run_provider_stages_catalog_changed_only_by_retirement_sweep(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    catalog_path = data_dir / "vercel.json"
+    previous = {
+        "models": [
+            {
+                "model_id": "claude-sonnet-4-5",
+                "context_window": 200000,
+                "max_output_tokens": 64000,
+                "extra": {"native_model_id": "claude-sonnet-4-5"},
+            },
+            {
+                "model_id": "gpt-5.2",
+                "context_window": 400000,
+                "max_output_tokens": 128000,
+                "extra": {"native_model_id": "gpt-5.2"},
+            },
+        ]
+    }
+    catalog_path.write_bytes(refresh.serialize_json(previous).encode("utf-8"))
+    retired_path = tmp_path / "retired_models.json"
+    retired_path.write_text(
+        json.dumps({"anthropic": ["claude-sonnet-4-5"]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(refresh, "RETIRED_MODELS_PATH", retired_path)
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            # The updater leaves the catalog byte-identical.
+            catalog_path.write_text(
+                json.dumps(previous, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return 0
+
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(refresh, "unstaged_files", lambda: set())
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    added = []
+    monkeypatch.setattr(
+        refresh.subprocess, "run", lambda args, **_kwargs: added.append(args)
+    )
+
+    result = refresh.run_provider(
+        "vercel", timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+
+    assert result["status"] == "updated"
+    assert ["git", "add", "--", "src/llmcapa/data/vercel.json"] in added
+    remaining = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert [row["model_id"] for row in remaining["models"]] == ["gpt-5.2"]
+
+
+def test_drop_retired_gateway_models_vercel_id_fallback_without_native_id():
+    catalog = {
+        "models": [
+            {"model_id": "openai/gpt-4o", "extra": {}},
+            {"model_id": "openai/gpt-5.2", "extra": {}},
+            {"model_id": "some-bare-listing", "extra": {}},
+        ]
+    }
+    dropped = refresh.drop_retired_gateway_models(
+        catalog, "vercel", {"openai": ["gpt-4o"]}
+    )
+    assert dropped == ["openai/gpt-4o"]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "openai/gpt-5.2",
+        "some-bare-listing",
+    ]
+
+
+def test_provider_refresh_order_runs_gateways_after_makers():
+    order = refresh.provider_refresh_order(
+        ["vercel", "openai", "amazon", "anthropic", "openrouter", "xai", "novita"]
+    )
+    assert order == [
+        "anthropic",
+        "openai",
+        "xai",
+        "amazon",
+        "novita",
+        "openrouter",
+        "vercel",
+    ]
+
+
+def test_drop_retired_gateway_models_ignores_other_providers():
+    catalog = {"models": [{"model_id": "gpt-4o"}]}
+    retired = {"openai": ["gpt-4o"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openai", retired) == []
+    assert len(catalog["models"]) == 1
+
+
+def test_refresh_guard_allows_deprecated_model_removal():
+    previous = _complete_catalog()
+    retired = json.loads(json.dumps(previous["models"][0]))
+    retired["model_id"] = "model-retired"
+    retired["deprecated"] = True
+    previous["models"].append(retired)
+    updated = json.loads(json.dumps(previous))
+    updated["models"] = [
+        row for row in updated["models"] if row["model_id"] != "model-retired"
+    ]
+    refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_refresh_guard_still_rejects_current_model_removal():
+    previous = _complete_catalog()
+    updated = json.loads(json.dumps(previous))
+    updated["models"][0]["model_id"] = "model-2"
+    with pytest.raises(ValueError, match="disappeared"):
+        refresh.validate_refreshed_catalog(previous, updated)

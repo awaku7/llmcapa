@@ -145,7 +145,7 @@ def test_bundled_xai_catalog_has_explicit_source_status():
     rows = json.loads(
         (ROOT / "src" / "llmcapa" / "data" / "xai.json").read_text(encoding="utf-8")
     )["models"]
-    assert len(rows) == 22
+    assert len(rows) == 16
     for row in rows:
         assert row["max_output_tokens"] >= 0
         assert row["extra"]["max_output_tokens_status"] in {

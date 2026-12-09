@@ -72,7 +72,7 @@ Raises `ModelNotFoundError` when no model can be resolved.
 ### 3.2 Listing, search, and filtering
 
 - `list_models()` returns sorted capabilities by `(provider, model_id)`.
-- `include_deprecated=False` removes deprecated entries.
+- `include_deprecated=False` removes deprecated entries. The bundled catalogs no longer ship deprecated models (they are dropped on refresh), so this mainly matters for externally supplied catalogs.
 - `providers()` returns sorted canonical/provider catalog names.
 - `search()` performs case-insensitive prefix matching against `model_id`, `display_name`, and aliases. Empty prefixes return no results.
 - `find()` supports `provider`, `min_context_window`, `min_max_output_tokens`, `include_deprecated`, and feature flags such as `vision=True` or `supports_function_calling=True`.
