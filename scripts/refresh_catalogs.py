@@ -207,6 +207,35 @@ def save_retired_models(
     )
 
 
+def _prefixed_gateway_row_retired(
+    row: dict[str, Any], retired: dict[str, list[str]]
+) -> bool:
+    """Whether a "maker/model" gateway row serves a retired model."""
+    maker, sep, model_id = str(row.get("model_id", "")).partition("/")
+    if not sep:
+        return False
+    maker = GATEWAY_MAKER_ALIASES.get(maker, maker)
+    retired_ids = retired.get(maker, [])
+    if model_id in retired_ids:
+        return True
+    # Variant rows (e.g. OpenRouter's ":batch") carry the model they
+    # actually serve in extra.canonical_slug; a variant of a retired
+    # model is retired too. The reverse does not hold: a variant whose
+    # canonical model is a live dated snapshot stays, even when a bare
+    # alias id was retired.
+    extra = row.get("extra")
+    slug = extra.get("canonical_slug") if isinstance(extra, dict) else None
+    if isinstance(slug, str):
+        slug_maker, slug_sep, slug_id = slug.partition("/")
+        if (
+            slug_sep
+            and GATEWAY_MAKER_ALIASES.get(slug_maker, slug_maker) == maker
+            and slug_id in retired_ids
+        ):
+            return True
+    return False
+
+
 def drop_retired_gateway_models(
     catalog: dict[str, Any],
     provider: str,
@@ -230,34 +259,17 @@ def drop_retired_gateway_models(
         def is_retired(row: dict[str, Any]) -> bool:
             extra = row.get("extra")
             native = extra.get("native_model_id") if isinstance(extra, dict) else None
-            return native in retired_ids
+            if native in retired_ids:
+                return True
+            # Only a few rows carry native_model_id (the vercel updater
+            # sets it just for thinking-control rows); the rest identify
+            # their maker in the "maker/model" id itself.
+            return _prefixed_gateway_row_retired(row, retired)
 
     elif provider in ("openrouter", "novita", "together", "modellix_media"):
 
         def is_retired(row: dict[str, Any]) -> bool:
-            maker, sep, model_id = row["model_id"].partition("/")
-            if not sep:
-                return False
-            maker = GATEWAY_MAKER_ALIASES.get(maker, maker)
-            retired_ids = retired.get(maker, [])
-            if model_id in retired_ids:
-                return True
-            # Variant rows (e.g. OpenRouter's ":batch") carry the model
-            # they actually serve in extra.canonical_slug; a variant of
-            # a retired model is retired too. The reverse does not hold:
-            # a variant whose canonical model is a live dated snapshot
-            # stays, even when a bare alias id was retired.
-            extra = row.get("extra")
-            slug = extra.get("canonical_slug") if isinstance(extra, dict) else None
-            if isinstance(slug, str):
-                slug_maker, slug_sep, slug_id = slug.partition("/")
-                if (
-                    slug_sep
-                    and GATEWAY_MAKER_ALIASES.get(slug_maker, slug_maker) == maker
-                    and slug_id in retired_ids
-                ):
-                    return True
-            return False
+            return _prefixed_gateway_row_retired(row, retired)
 
     elif provider == "amazon":
         anthropic_retired = set(retired.get("anthropic", []))
