@@ -33,6 +33,7 @@ DATA = ROOT / "src" / "llmcapa" / "data" / "meta.json"
 OFFICIAL_HOME = "https://dev.meta.ai/"
 OFFICIAL_MODELS = "https://dev.meta.ai/docs/models"
 OFFICIAL_PRICING = "https://dev.meta.ai/docs/pricing-rate-limits"
+OFFICIAL_PRODUCT = "https://dev.meta.ai/products/meta-model-api"
 OFFICIAL_IMAGE_GENERATION = "https://dev.meta.ai/docs/image-generation"
 OFFICIAL_GLIMMER = (
     "https://research.meta.ai/blog/introducing-muse-glimmer-open-agentic-model"
@@ -151,6 +152,101 @@ def parse_pricing(text: str) -> dict:
     if image:
         out["image_per_image"] = float(image.group(1))
     return out
+
+
+def parse_product_page(text: str) -> dict[str, dict]:
+    """Derive the Model API roster and per-model pricing.
+
+    The product page's "Models and pricing" table lists every Model API
+    model with its context window and token prices. In the rendered
+    text each row is a model ID line, an optional note line, a context
+    line such as "1M", and three price lines ("$1.25" or "-").
+    Muse Ember 1.0 appears twice: the "<200k context" row is the base
+    tier and the ">200k context" row is kept as the long-context tier.
+    """
+    lines = [line.strip() for line in text.splitlines()]
+    try:
+        start = next(
+            i for i, line in enumerate(lines) if line.casefold() == "models and pricing"
+        )
+    except StopIteration:
+        raise ValueError("product page has no Models and pricing table") from None
+    entries: dict[str, dict] = {}
+    current: str | None = None
+    buffer: list[str] = []
+
+    def flush() -> None:
+        if current is None:
+            return
+        notes: list[str] = []
+        context: int | None = None
+        prices: list[float | None] = []
+        for line in buffer:
+            match = re.fullmatch(r"(\d+(?:\.\d+)?)([MK])", line)
+            if match and context is None:
+                value = float(match.group(1))
+                context = int(value * (1_000_000 if match.group(2) == "M" else 1_000))
+            elif re.fullmatch(r"\$[\d.]+|-", line):
+                prices.append(None if line == "-" else float(line[1:]))
+            elif line:
+                notes.append(line)
+        if context is None and not prices:
+            # A bare model mention outside the table (e.g. a footer
+            # link rendered as text), not a pricing row.
+            return
+        if context is None or len(prices) != 3:
+            raise ValueError(f"product page row for {current} is incomplete")
+        entry = {
+            "context": context,
+            "note": " ".join(notes),
+            "input": prices[0],
+            "cached_input": prices[1],
+            "output": prices[2],
+            "long_context": None,
+        }
+        previous = entries.get(current)
+        if previous is None:
+            entries[current] = entry
+        elif entry["note"].startswith(">"):
+            previous["long_context"] = {
+                "input": entry["input"],
+                "cached_input": entry["cached_input"],
+                "output": entry["output"],
+            }
+        else:
+            raise ValueError(f"product page lists {current} twice")
+
+    for line in lines[start + 1 :]:
+        if re.fullmatch(r"muse-[a-z0-9.\-]+", line):
+            flush()
+            current = line
+            buffer = []
+        elif current is not None:
+            buffer.append(line)
+    flush()
+    if not entries:
+        raise ValueError("product page lists no models")
+    return entries
+
+
+def _product_display_name(model_id: str) -> str:
+    """Build the catalog display name for a product-page model ID."""
+    parts = model_id.split("-")
+    family = parts[1].capitalize()
+    rest = parts[2:]
+    contributor = "contributor" in rest
+    full = "full" in rest
+    version_bits = [part for part in rest if part not in ("contributor", "full")]
+    version = ".".join(
+        piece for bit in version_bits for piece in bit.split(".") if piece
+    )
+    name = f"Meta: Muse {family}"
+    if full:
+        name += " Full"
+    name += f" {version}"
+    if contributor:
+        name += " Contributor"
+    return name
 
 
 def parse_models_page(text: str) -> dict:
@@ -317,21 +413,31 @@ def reasoning_effort_values(reasoning: dict, model_id: str) -> list[str]:
 
 
 def spark_row(
-    *, model_id: str, display: str, tier: str, table: dict, reasoning: dict
+    *,
+    model_id: str,
+    display: str,
+    tier: str,
+    table: dict,
+    reasoning: dict,
+    pricing: dict | None = None,
+    input_modalities: list | None = None,
 ) -> dict:
-    pricing = STANDARD if tier == "standard" else CONTRIBUTOR
+    if pricing is None:
+        pricing = STANDARD if tier == "standard" else CONTRIBUTOR
+    if input_modalities is None:
+        input_modalities = ["text", "image", "video", "file", "audio"]
     row = {
         "provider": "meta",
         "model_id": model_id,
         "display_name": display,
         "context_window": table.get("context", 0),
         "max_output_tokens": 0,
-        "input_modalities": ["text", "image", "video", "file", "audio"],
+        "input_modalities": input_modalities,
         "output_modalities": ["text"],
         "supports_function_calling": True,
         "supports_json_mode": True,
         "supports_streaming": True,
-        "supports_vision": True,
+        "supports_vision": "image" in input_modalities,
         "supports_reasoning": True,
         "supports_chat_completion": True,
         "supports_responses_api": True,
@@ -384,6 +490,7 @@ def build() -> tuple[list[dict], dict]:
         pricing_status, pricing_text = _visit(page, OFFICIAL_PRICING)
         image_status, image_text = _visit(page, OFFICIAL_IMAGE_GENERATION)
         _, glimmer_text = _visit(page, OFFICIAL_GLIMMER)
+        product_status, product_text = _visit(page, OFFICIAL_PRODUCT)
         reasoning_status, reasoning_text = _visit(page, OFFICIAL_REASONING)
         browser.close()
 
@@ -418,59 +525,59 @@ def build() -> tuple[list[dict], dict]:
         image_capability["source_url"] = OFFICIAL_IMAGE_GENERATION
         image_capability["checked_at"] = datetime.now(timezone.utc).date().isoformat()
         image_capability["status"] = "documented"
+    if product_status != 200:
+        raise RuntimeError("official Meta product page did not render")
+    try:
+        product = parse_product_page(product_text)
+    except ValueError as exc:
+        raise RuntimeError(
+            "official Meta product page did not render the model table"
+        ) from exc
     std = prices.get("standard", STANDARD)
     con = prices.get("contributor", CONTRIBUTOR)
     wonder_prices = prices.get("wonder", WONDER_STANDARD)
 
     models: list[dict] = []
-    specs = [
-        ("muse-spark-1.3", "Meta: Muse Spark 1.3", "standard"),
-        ("muse-spark-1.2", "Meta: Muse Spark 1.2", "standard"),
-        ("muse-spark-1.1", "Meta: Muse Spark 1.1", "standard"),
-        (
-            "muse-spark-1.3-contributor",
-            "Meta: Muse Spark 1.3 Contributor",
-            "contributor",
-        ),
-        (
-            "muse-spark-1.2-contributor",
-            "Meta: Muse Spark 1.2 Contributor",
-            "contributor",
-        ),
-    ]
-    for mid, display, tier in specs:
+    for mid, entry in product.items():
+        tier = "contributor" if mid.endswith("-contributor") else "standard"
+        entry_table = dict(table.get(mid, {}))
+        if not entry_table.get("context"):
+            entry_table["context"] = entry["context"]
+        if entry["input"] is not None:
+            row_pricing = {
+                "input": entry["input"],
+                "output": entry["output"],
+                "cached_input": entry["cached_input"],
+            }
+        elif mid == "muse-wonder-1.0":
+            row_pricing = wonder_prices
+        else:
+            row_pricing = std if tier == "standard" else con
         row = spark_row(
             model_id=mid,
-            display=display,
+            display=_product_display_name(mid),
             tier=tier,
-            table=table.get(mid, {}),
+            table=entry_table,
             reasoning=reasoning,
+            pricing=row_pricing,
+            input_modalities=(["text"] if mid.startswith("muse-ember-") else None),
         )
-        # Refresh pricing from the live page (falls back to constants above).
-        live = std if tier == "standard" else con
-        row["pricing"] = {
-            "input_per_1m": live["input"],
-            "output_per_1m": live["output"],
-            "currency": "USD",
-        }
-        row["extra"]["cached_input_per_1m"] = live["cached_input"]
+        if entry["input"] is None:
+            # Subscription-only model: no token pricing to record.
+            row.pop("pricing", None)
+            row["extra"].pop("cached_input_per_1m", None)
+        if entry["note"]:
+            row["extra"]["product_note"] = entry["note"]
+        if entry["long_context"] is not None:
+            row["extra"]["pricing_over_200k_context"] = {
+                "input_per_1m": entry["long_context"]["input"],
+                "output_per_1m": entry["long_context"]["output"],
+                "cached_input_per_1m": entry["long_context"]["cached_input"],
+                "currency": "USD",
+            }
+        if mid == "muse-wonder-1.0":
+            row["extra"]["preview"] = True
         models.append(row)
-
-    wonder = spark_row(
-        model_id="muse-wonder-1.0",
-        display="Meta: Muse Wonder 1.0",
-        tier="standard",
-        table=table.get("muse-wonder-1.0", {}),
-        reasoning=reasoning,
-    )
-    wonder["pricing"] = {
-        "input_per_1m": wonder_prices["input"],
-        "output_per_1m": wonder_prices["output"],
-        "currency": "USD",
-    }
-    wonder["extra"]["cached_input_per_1m"] = wonder_prices["cached_input"]
-    wonder["extra"]["preview"] = True
-    models.append(wonder)
 
     # Muse Glimmer 30B: Apache 2.0 open weights for local agents (no API pricing).
     glimmer = {
@@ -618,6 +725,7 @@ def build() -> tuple[list[dict], dict]:
         "image_status": image_status,
         "image_capability": image_capability,
         "table_entries": len(table),
+        "product_entries": len(product),
         "glimmer_text_len": len(glimmer_text),
         "home_has_spark_13": "Muse Spark 1.3" in home_text,
     }
