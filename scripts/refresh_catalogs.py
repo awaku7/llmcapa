@@ -424,7 +424,9 @@ def _protect_known_pricing(
 
 
 def validate_refreshed_catalog(
-    previous: dict[str, Any], updated: dict[str, Any]
+    previous: dict[str, Any],
+    updated: dict[str, Any],
+    allowed_removals: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Reject incomplete records or loss of previously documented capabilities.
 
@@ -446,9 +448,12 @@ def validate_refreshed_catalog(
     for model_id, previous_row in old.items():
         refreshed = new.get(model_id)
         if refreshed is None:
-            if previous_row.get("deprecated") is True:
+            if previous_row.get("deprecated") is True or model_id in allowed_removals:
                 # Deprecated rows are dropped on refresh by policy; their
-                # disappearance is the one reviewed removal.
+                # disappearance is the one reviewed removal. The caller
+                # passes the ids this refresh itself dropped (newly
+                # deprecated rows and gateway rows swept because their
+                # maker retired them) as allowed removals.
                 continue
             # An omitted row is not evidence of retirement. Preserve the
             # existing catalog until an explicit, reviewed removal is made.
@@ -850,7 +855,7 @@ def run_provider(
                 )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
-        validate_refreshed_catalog(previous, updated)
+        validate_refreshed_catalog(previous, updated, set(dropped_ids) | set(swept_ids))
         diff = compare_catalogs(previous, updated)
         if relative_path in touched and any(diff.values()):
             subprocess.run(["git", "add", "--", relative_path], cwd=ROOT, check=True)

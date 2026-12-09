@@ -1126,6 +1126,35 @@ def test_retired_models_round_trip(tmp_path):
     assert refresh.load_retired_models(tmp_path / "missing.json") == {}
 
 
+def _valid_row(model_id, **overrides):
+    row = {"model_id": model_id, "context_window": 100, "max_output_tokens": 10}
+    row.update(overrides)
+    return row
+
+
+def test_validate_allows_removal_when_refresh_marks_model_deprecated():
+    # A model that was active in the previous catalog and is marked
+    # deprecated by this refresh is dropped before validation; the
+    # disappearance must be allowed from the refresh's own evidence.
+    previous = {"models": [_valid_row("newly-retired"), _valid_row("stays")]}
+    refreshed = {
+        "models": [
+            _valid_row("newly-retired", deprecated=True),
+            _valid_row("stays"),
+        ]
+    }
+    dropped = refresh.drop_deprecated_models(refreshed)
+    assert dropped == ["newly-retired"]
+    refresh.validate_refreshed_catalog(previous, refreshed, set(dropped))
+
+
+def test_validate_rejects_newly_deprecated_removal_without_evidence():
+    previous = {"models": [_valid_row("newly-retired"), _valid_row("stays")]}
+    refreshed = {"models": [_valid_row("stays")]}
+    with pytest.raises(ValueError, match="model disappeared"):
+        refresh.validate_refreshed_catalog(previous, refreshed)
+
+
 def test_drop_retired_gateway_models_vercel_uses_native_model_id():
     catalog = {
         "models": [
