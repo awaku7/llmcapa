@@ -45,26 +45,60 @@ GOOGLE_COMPUTER_USE_SHUTDOWNS = {
     "gemini-2.5-computer-use-preview-10-2025": "2026-07-28",
 }
 
-AMAZON_COMPUTER_TOOLSET_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2"})
-AMAZON_COMPUTER_20251124_MODELS = frozenset(
-    {
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-        "claude-opus-5",
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "claude-opus-4-5",
-    }
+AMAZON_COMPUTER_USE_SOURCE = (
+    "https://docs.aws.amazon.com/bedrock/latest/userguide/computer-use.md"
 )
-AMAZON_COMPUTER_20250124_MODELS = frozenset(
-    {
-        "claude-sonnet-4-5",
-        "claude-haiku-4-5",
+
+
+def parse_amazon_computer_use_models(markdown: str) -> dict[str, frozenset]:
+    """Derive Bedrock's Computer Use model sets from the support table.
+
+    The Bedrock Computer Use page's "Supported models and tool types"
+    table lists, per model group, the accepted Anthropic-defined tool
+    types and whether the client toolsets are supported. Models whose
+    row offers the toolset form the toolset set; the beta tool versions
+    form their own sets (a model can appear in both beta sets, in which
+    case the newer one wins at lookup time, as before).
+    """
+    toolset: set[str] = set()
+    models_20251124: set[str] = set()
+    models_20250124: set[str] = set()
+    for line in markdown.splitlines():
+        line = line.strip()
+        if not line.startswith("| Claude"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) < 4:
+            raise ValueError("amazon computer use table row is malformed")
+        model_ids = {
+            _display_model_id(name) for name in _parse_display_name_list(cells[0])
+        }
+        tool_types = cells[1].replace("\\_", "_")
+        if "computer_20251124" in tool_types:
+            models_20251124 |= model_ids
+        if "computer_20250124" in tool_types:
+            models_20250124 |= model_ids
+        if "computer_toolset_20260801" in cells[3].replace("\\_", "_"):
+            toolset |= model_ids
+        if not model_ids or (
+            not (model_ids & models_20251124)
+            and not (model_ids & models_20250124)
+            and not (model_ids & toolset)
+        ):
+            raise ValueError("amazon computer use table row lists no tool type")
+    if not toolset or not models_20251124 or not models_20250124:
+        raise ValueError("amazon computer use page lists no supported models")
+    return {
+        "toolset": frozenset(toolset),
+        "20251124": frozenset(models_20251124),
+        "20250124": frozenset(models_20250124),
     }
-)
+
+
+def fetch_amazon_computer_use_models(fetcher=None) -> dict[str, frozenset]:
+    """Fetch and parse the Bedrock Computer Use model sets."""
+    fetch = fetcher or _fetch_text
+    return parse_amazon_computer_use_models(fetch(AMAZON_COMPUTER_USE_SOURCE))
 
 
 def _display_model_id(display_name: str) -> str:
@@ -179,6 +213,7 @@ def parse_google_computer_use_shutdowns(markdown: str) -> dict[str, str]:
 # kept); Google lookups fall back to the standing defaults above for
 # callers that do not fetch the guide.
 _REGISTERED_ANTHROPIC_MODELS: dict[str, frozenset] | None = None
+_REGISTERED_AMAZON_MODELS: dict[str, frozenset] | None = None
 _REGISTERED_GOOGLE_MODELS: frozenset | None = None
 _REGISTERED_GOOGLE_SHUTDOWNS: dict[str, str] | None = None
 
@@ -186,18 +221,32 @@ _REGISTERED_GOOGLE_SHUTDOWNS: dict[str, str] | None = None
 def register_computer_use_models(
     *,
     anthropic: dict[str, frozenset] | None = None,
+    amazon: dict[str, frozenset] | None = None,
     google: frozenset | None = None,
     google_shutdowns: dict[str, str] | None = None,
 ) -> None:
     global _REGISTERED_ANTHROPIC_MODELS
+    global _REGISTERED_AMAZON_MODELS
     global _REGISTERED_GOOGLE_MODELS
     global _REGISTERED_GOOGLE_SHUTDOWNS
     if anthropic is not None:
         _REGISTERED_ANTHROPIC_MODELS = anthropic
+    if amazon is not None:
+        _REGISTERED_AMAZON_MODELS = amazon
     if google is not None:
         _REGISTERED_GOOGLE_MODELS = google
     if google_shutdowns is not None:
         _REGISTERED_GOOGLE_SHUTDOWNS = google_shutdowns
+
+
+def _amazon_models() -> dict[str, frozenset]:
+    if _REGISTERED_AMAZON_MODELS is None:
+        raise RuntimeError(
+            "amazon computer use models are not registered; the updater "
+            "must call fetch_amazon_computer_use_models() and "
+            "register_computer_use_models() first"
+        )
+    return _REGISTERED_AMAZON_MODELS
 
 
 def _anthropic_models() -> dict[str, frozenset]:
@@ -351,10 +400,11 @@ def anthropic_computer_use_capability(
         return None
 
     if platform in {"amazon", "amazon-bedrock"}:
-        # Fable/Mythos 5.2 support the current toolset on Bedrock. The model
-        # cards also retain computer_20251124 compatibility, but the current
-        # toolset is the preferred capability to advertise.
-        if canonical in AMAZON_COMPUTER_TOOLSET_MODELS:
+        amazon_models = _amazon_models()
+        # The Bedrock support table also lists computer_20251124 for the
+        # toolset models, but the current toolset is the preferred
+        # capability to advertise.
+        if canonical in amazon_models["toolset"]:
             return _computer_use_record(
                 provider="amazon",
                 model_id=model_id,
@@ -362,18 +412,13 @@ def anthropic_computer_use_capability(
                 tool_type="computer_toolset_20260801",
                 tool_version="20260801",
                 status="ga",
-                source_url=(
-                    "https://docs.aws.amazon.com/bedrock/latest/userguide/"
-                    f"model-card-anthropic-claude-{'mythos' if 'mythos' in canonical else 'fable'}-5-2.html"
-                ),
+                source_url="https://docs.aws.amazon.com/bedrock/latest/userguide/computer-use.html",
                 environments=("desktop",),
                 enable_zoom=True,
             )
-        # Bedrock supports the earlier beta tool versions. Opus/Sonnet 5.5
-        # are explicitly documented to accept computer_20251124 there.
-        if canonical in AMAZON_COMPUTER_20251124_MODELS:
+        if canonical in amazon_models["20251124"]:
             version = "20251124"
-        elif canonical in AMAZON_COMPUTER_20250124_MODELS:
+        elif canonical in amazon_models["20250124"]:
             version = "20250124"
         else:
             return None

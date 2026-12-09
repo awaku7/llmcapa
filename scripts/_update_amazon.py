@@ -24,7 +24,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from _computer_use_metadata import anthropic_computer_use_capability
+from _computer_use_metadata import (
+    anthropic_computer_use_capability,
+    fetch_amazon_computer_use_models,
+    register_computer_use_models,
+)
 
 try:
     from scripts._scrape_amazon import fetch_nova_prices as _fetch_nova_prices
@@ -1004,6 +1008,7 @@ def build(
     """
     if not nova_prices:
         raise RuntimeError("official AWS pricing returned no Nova models")
+    register_computer_use_models(amazon=fetch_amazon_computer_use_models())
     try:
         current = json.loads(OUT.read_text(encoding="utf-8"))
         models = [dict(model) for model in current.get("models", [])]

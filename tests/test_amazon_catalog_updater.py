@@ -211,6 +211,15 @@ def test_non_openai_bedrock_cards_are_parsed_and_merged_with_existing_catalog(
     )
     monkeypatch.setattr(updater, "OUT", catalog)
     monkeypatch.setattr(updater, "add_bedrock_claude_models", lambda _models: 0)
+    monkeypatch.setattr(
+        updater,
+        "fetch_amazon_computer_use_models",
+        lambda: {
+            "toolset": frozenset(),
+            "20251124": frozenset(),
+            "20250124": frozenset(),
+        },
+    )
     result = updater.build(
         {"nova-micro-v1": {"input": 0.1, "output": 0.2}},
         [

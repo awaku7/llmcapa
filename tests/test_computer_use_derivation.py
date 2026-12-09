@@ -1,9 +1,10 @@
 """Computer Use model lists must derive from the official pages.
 
 The Anthropic lists come from the Computer Use tool page (Availability
-table, Earlier tool versions table, retirement note); the Google lists
-come from the guide's Model versions list and the deprecations page.
-Nothing is hand-copied in the shared metadata module anymore.
+table, Earlier tool versions table, retirement note); the Amazon lists
+come from the Bedrock Computer Use page's support table; the Google
+lists come from the guide's Model versions list and the deprecations
+page. Nothing is hand-copied in the shared metadata module anymore.
 """
 
 import json
@@ -164,3 +165,57 @@ def test_google_reconcile_clears_stale_guide_blocks_for_any_generation():
     assert custom["computer_use"]["supported"] is True
     # Still listed: the capability is (re)applied.
     assert listed["computer_use"]["supported"] is True
+AMAZON_PAGE = """\
+## Supported models and tool types
+
+| **Model** | **Computer tool type** | **Required beta value** | **Client toolsets (no beta value)** |
+| --- | --- | --- | --- |
+| Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1, Claude Fable 5, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5, Claude Opus 5, Claude Sonnet 5, Claude Opus 4.8 | computer\\_20251124 | computer-use-2025-11-24 | computer\\_toolset\\_20260801, browser\\_toolset\\_20260801 |
+| Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 4.6 | computer\\_20251124 | computer-use-2025-11-24 | Not supported |
+| Claude Opus 4.5 | computer\\_20251124 or computer\\_20250124 | computer-use-2025-11-24 (with computer\\_20251124) or computer-use-2025-01-24 (with computer\\_20250124) | Not supported |
+| Claude Sonnet 4.5, Claude Haiku 4.5, Claude Opus 4.1 | computer\\_20250124 | computer-use-2025-01-24 | Not supported |
+"""
+
+
+def test_parse_amazon_computer_use_models_reads_the_support_table():
+    models = metadata.parse_amazon_computer_use_models(AMAZON_PAGE)
+    assert len(models["toolset"]) == 11
+    assert "claude-fable-5" in models["toolset"]
+    assert "claude-haiku-5-5" in models["toolset"]
+    assert "claude-opus-4-7" in models["20251124"]
+    assert "claude-opus-4-5" in models["20251124"]
+    assert "claude-opus-4-5" in models["20250124"]
+    assert "claude-opus-4-1" in models["20250124"]
+    assert "claude-mythos-5" not in models["toolset"]
+
+
+def test_parse_amazon_computer_use_models_fails_closed():
+    with pytest.raises(ValueError):
+        metadata.parse_amazon_computer_use_models("no table here")
+
+
+def test_amazon_lookup_requires_registration():
+    metadata._REGISTERED_AMAZON_MODELS = None
+    with pytest.raises(RuntimeError, match="not registered"):
+        metadata.anthropic_computer_use_capability(
+            "anthropic.claude-opus-4-7", "amazon"
+        )
+
+
+def test_amazon_catalog_uses_the_derived_toolset_models():
+    payload = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in payload["models"]}
+    for model_id in (
+        "anthropic.claude-fable-5",
+        "anthropic.claude-fable-5-1",
+        "anthropic.claude-mythos-5-1",
+        "anthropic.claude-haiku-5-5",
+        "anthropic.claude-opus-4-8",
+        "anthropic.claude-opus-5-5",
+    ):
+        assert by_id[model_id]["computer_use"]["tool_type"] == (
+            "computer_toolset_20260801"
+        )
+    assert "computer_use" not in by_id["anthropic.claude-mythos-5"]
