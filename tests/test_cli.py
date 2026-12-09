@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 
 import llmcapa
-from llmcapa import cli
+from llmcapa import Capability, cli
 
-# A prefix that matches both active and deprecated models in the bundled data.
+# A prefix matching many bundled models. The bundled catalogs no longer
+# carry deprecated models, so the deprecated-ordering rule is exercised
+# with synthetic records in the test below.
 PREFIX = "claude"
 
 
@@ -35,7 +37,11 @@ def test_deprecated_ordered_last_and_flag_column(capsys):
     data = json.loads(capsys.readouterr().out)
     flags = [d["deprecated"] for d in data]
     assert flags == sorted(flags)
-    assert False in flags and True in flags
+
+    active = Capability(provider="test", model_id="active")
+    retired = Capability(provider="test", model_id="retired", deprecated=True)
+    ordered = cli._sort_caps([retired, active], None)
+    assert [cap.model_id for cap in ordered] == ["active", "retired"]
 
 
 def test_limit_keeps_active_models(capsys):

@@ -42,13 +42,6 @@ def test_direct_mistral_refresh_preserves_omitted_known_unit_rates():
     assert new_prices["extra"]["price_per_1m_chars"] == 14.0
 
 
-def test_mistral_keeps_documented_tts_input_rate_in_bundle():
-    catalog = ROOT / "src" / "llmcapa" / "data" / "mistral.json"
-    models = json.loads(catalog.read_text(encoding="utf-8"))["models"]
-    row = next(m for m in models if m["model_id"] == "voxtral-mini-tts-2603")
-    assert row["extra"]["tts_input_price"] == 0.0
-
-
 def test_mistral_voxtral_three_published_specialty_rates():
     minute_rates = {
         "voxtral-mini-transcribe-3-0": 0.0035,
@@ -117,14 +110,8 @@ def test_only_realtime_transcription_supports_streaming():
         for m in json.loads(catalog.read_text(encoding="utf-8"))["models"]
     }
     for mid in (
-        "voxtral-mini-transcribe-2602",
         "voxtral-mini-transcribe-3-0",
         "voxtral-small-transcribe-3-0",
-        "voxtral-mini-transcribe-2507",
     ):
         assert models[mid]["supports_streaming"] is False
-    for mid in (
-        "voxtral-mini-transcribe-realtime-2602",
-        "voxtral-mini-transcribe-realtime-3-0",
-    ):
-        assert models[mid]["supports_streaming"] is True
+    assert models["voxtral-mini-transcribe-realtime-3-0"]["supports_streaming"] is True

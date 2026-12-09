@@ -430,8 +430,10 @@ def test_reconciled_catalog_reports_provider_specific_computer_use(monkeypatch):
     ):
         assert registry.get(model_id, provider).supports("computer_use") is True
 
-    retired = registry.get("gemini-2.5-computer-use-preview-10-2025", "google")
-    assert retired.supports("computer_use") is False
-    assert retired.deprecated is True
-    assert registry.get("computer-use-preview", "openai").deprecated is True
+    # The retired computer-use models are deprecated and have been
+    # removed from the catalogs.
+    with pytest.raises(llmcapa.ModelNotFoundError):
+        registry.get("gemini-2.5-computer-use-preview-10-2025", "google")
+    with pytest.raises(llmcapa.ModelNotFoundError):
+        registry.get("computer-use-preview", "openai")
     assert registry.get("qwen3-vl:8b", "ollama").computer_use.native is False

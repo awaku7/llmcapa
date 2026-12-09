@@ -1097,3 +1097,44 @@ def test_refresh_keeps_refreshed_zero_indexed_profile():
     assert refresh.preserve_known_capabilities(previous, updated) == 0
     assert updated["models"][0]["video"] == 0
     refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_drop_deprecated_models_removes_only_deprecated_rows():
+    catalog = {
+        "models": [
+            {"model_id": "kept-current"},
+            {"model_id": "kept-unmarked", "deprecated": False},
+            {"model_id": "dropped", "deprecated": True},
+        ]
+    }
+    assert refresh.drop_deprecated_models(catalog) == 1
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "kept-current",
+        "kept-unmarked",
+    ]
+    assert refresh.drop_deprecated_models(catalog) == 0
+
+
+def test_drop_deprecated_models_handles_catalog_without_models():
+    assert refresh.drop_deprecated_models({"provider": "overlay"}) == 0
+
+
+def test_refresh_guard_allows_deprecated_model_removal():
+    previous = _complete_catalog()
+    retired = json.loads(json.dumps(previous["models"][0]))
+    retired["model_id"] = "model-retired"
+    retired["deprecated"] = True
+    previous["models"].append(retired)
+    updated = json.loads(json.dumps(previous))
+    updated["models"] = [
+        row for row in updated["models"] if row["model_id"] != "model-retired"
+    ]
+    refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_refresh_guard_still_rejects_current_model_removal():
+    previous = _complete_catalog()
+    updated = json.loads(json.dumps(previous))
+    updated["models"][0]["model_id"] = "model-2"
+    with pytest.raises(ValueError, match="disappeared"):
+        refresh.validate_refreshed_catalog(previous, updated)

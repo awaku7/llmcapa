@@ -167,11 +167,11 @@ def test_bedrock_catalog_is_queryable_through_the_registry():
     import llmcapa
 
     luna = llmcapa.get("openai.gpt-6-luna", provider="bedrock")
-    jamba = llmcapa.get("ai21.jamba-1-5-large-v1:0", provider="bedrock")
+    mistral = llmcapa.get("mistral.magistral-small-2509", provider="bedrock")
     assert luna.provider == "amazon"
     assert luna.context_window == 1_050_000
     assert luna.extra["bedrock_model_provider"] == "OpenAI"
-    assert jamba.extra["bedrock_model_provider"] == "AI21 Labs"
+    assert mistral.extra["bedrock_model_provider"] == "Mistral AI"
 
 
 def test_non_openai_bedrock_cards_are_parsed_and_merged_with_existing_catalog(

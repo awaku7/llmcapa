@@ -159,6 +159,8 @@ python scripts/_update_all_providers.py --provider openai
 
 `src/llmcapa/data/*.json` の全プロバイダーカタログは、意味内容を変えずにコンパクトなUTF-8 JSON（インデントなし、末尾改行あり）で保存します。更新時に全ファイルを pretty-print して空白でサイズを膨らませないでください。新しいメンバーやデフォルト値は、公式根拠とスキーマ上の必要性がある場合だけ追加し、直列化の変更では読み込んだJSON値が完全に保持されるテストを行います。
 
+廃止されたモデルはカタログに載せません。レコードに `deprecated: true` と記録されたモデルは、`scripts/refresh_catalogs.py` が更新のたびに取り除きます（`drop_deprecated_models`）。未掲載モデルの保持処理でも戻しません。更新時の消失チェックでは、以前のレコードが deprecated だったモデルの消失だけを許可し、それ以外の消失は従来どおり拒否します。個別の更新スクリプトを直接実行した場合は、その回の出力に deprecated レコードが含まれ得ますが、次回の一括更新で取り除かれます。
+
 ### mdx.MaaS
 
 `src/llmcapa/data/mdx-maas.json` は、mdx.MaaS の公式モデル一覧に掲載された即時応答APIモデルのスナップショットです。次のスクリプトで公式モデル一覧ページから更新できます。
@@ -338,7 +340,7 @@ ______________________________________________________________________
 
 | 項目 | 挙動 |
 |---|---|
-| deprecated | 既定では非表示。`--all`（`--include-deprecated`）で表示し、表示時も常に有効モデルの後ろに並ぶ |
+| deprecated | 同梱カタログには廃止モデルを載せないため通常は現れない。外部カタログ等で存在する場合は既定では非表示。`--all`（`--include-deprecated`）で表示し、表示時も常に有効モデルの後ろに並ぶ |
 | `show` 出力 | ネストしたレコードを行展開し、`decision.question_kinds  choice, score, noul` のようにドット区切りで表示 |
 | `ctx` / `out` | `-`（未確認）/ `65536` / `65.5K` / `1M`。`0` は未確認として `-` を表示する |
 | `VTRJS` | vision / tools（= function_calling） / reasoning / json_mode / streaming。`-`=非対応、`?`=カタログ上未確認 |

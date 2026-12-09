@@ -8,7 +8,7 @@ from llmcapa import Capability, ToolSearchCapability
 
 def test_estimate_cost():
     # Test model with pricing
-    gpt = llmcapa.get("gpt-4o")
+    gpt = llmcapa.get("gpt-4o-2024-08-06", provider="openai")
     assert gpt.pricing is not None
 
     # input_per_1m = 2.5, output_per_1m = 10.0
@@ -16,8 +16,8 @@ def test_estimate_cost():
     assert res["cost"] == 12.5
     assert res["currency"] == "USD"
 
-    # Test model without pricing
-    claude = llmcapa.get("claude-3-5-sonnet")
+    # A second priced model from another provider.
+    claude = llmcapa.get("claude-sonnet-4-6", provider="anthropic")
     res2 = claude.estimate_cost(input_tokens=1000, output_tokens=1000)
     assert res2["cost"] == 0.018
     assert res2["currency"] == "USD"
@@ -36,21 +36,21 @@ def test_estimate_cost_treats_unknown_rates_as_zero():
 
 
 def test_can_be_replaced_by():
-    gpt4o = llmcapa.get("gpt-4o")
-    gpt4o_mini = llmcapa.get("gpt-4o-mini")
+    chat = llmcapa.get("chat-latest", provider="openai")
+    full = llmcapa.get("gpt-5.2", provider="openai")
     gemini = llmcapa.get("gemini-3.5-flash")
 
-    # gpt-4o and gpt-4o-mini have the same context window (128k) and same features
-    # (neither model supports image_output), so gpt-4o can be replaced by gpt-4o-mini.
-    assert gpt4o.can_be_replaced_by(gpt4o_mini) is True
+    # chat-latest and gpt-5.2 share the same context window (400k) and
+    # gpt-5.2 covers every feature of chat-latest, so it can replace it.
+    assert chat.can_be_replaced_by(full) is True
 
     # gemini-3.5-flash has larger context window (1M) but lacks file_input and responses_api.
-    # So gpt-4o cannot be replaced by gemini-3.5-flash if we require all features.
-    assert gpt4o.can_be_replaced_by(gemini) is False
+    # So chat-latest cannot be replaced by gemini-3.5-flash if we require all features.
+    assert chat.can_be_replaced_by(gemini) is False
 
-    # If we only require vision and function_calling, gemini-3.5-flash can replace gpt-4o.
+    # If we only require vision and function_calling, gemini-3.5-flash can replace chat-latest.
     assert (
-        gpt4o.can_be_replaced_by(
+        chat.can_be_replaced_by(
             gemini, required_features=["vision", "function_calling"]
         )
         is True
@@ -58,9 +58,7 @@ def test_can_be_replaced_by():
 
     # Check with specific required features
     assert (
-        gpt4o.can_be_replaced_by(
-            gpt4o_mini, required_features=["vision", "function_calling"]
-        )
+        chat.can_be_replaced_by(full, required_features=["vision", "function_calling"])
         is True
     )
 
@@ -125,9 +123,7 @@ def test_tool_search_support_is_model_and_provider_specific():
     assert (
         llmcapa.get("gpt-5.4-mini", provider="openai").supports("tool_search") is True
     )
-    assert (
-        llmcapa.get("gpt-5.4-nano", provider="openai").supports("tool_search") is False
-    )
+    assert llmcapa.get("gpt-5.2", provider="openai").supports("tool_search") is False
     assert llmcapa.get("gpt-6-luna", provider="openai").supports("tool_search") is True
 
     assert (
@@ -165,16 +161,11 @@ def test_tool_search_support_anthropic_and_google_catalog_values():
         llmcapa.get("claude-haiku-4-5", provider="anthropic").supports("tool_search")
         is True
     )
-    # The same list states Opus 4.1 and earlier do not support the tool.
-    assert (
-        llmcapa.get("claude-opus-4-1", provider="anthropic").supports("tool_search")
-        is False
-    )
-    # Models the list does not cover stay unknown.
-    assert (
-        llmcapa.get("claude-sonnet-4", provider="anthropic").supports("tool_search")
-        is None
-    )
+    # The models the list excludes (Opus 4.1 and earlier, Sonnet 4) are
+    # retired and removed from the catalog; every remaining Anthropic
+    # record is a supported model.
+    for cap in llmcapa.list_models(provider="anthropic"):
+        assert cap.supports("tool_search") is True
 
     # Google's official supported-models list for Tool Retrieval.
     assert (
@@ -182,7 +173,7 @@ def test_tool_search_support_anthropic_and_google_catalog_values():
         is True
     )
     # A model marked unsupported carries no detail object.
-    assert llmcapa.tool_search_detail("gpt-5.4-nano", provider="openai") is None
+    assert llmcapa.tool_search_detail("gpt-5.2", provider="openai") is None
 
 
 def test_tool_search_support_deepseek_and_openrouter_catalog_values():
@@ -552,7 +543,7 @@ def test_catalog_endpoint_refs_are_valid_and_expand_via_public_api():
             for item in endpoints or []:
                 assert not isinstance(item, int) or 0 <= item < len(ENDPOINTS)
 
-    cap = llmcapa.get("gpt-4o")
+    cap = llmcapa.get("gpt-5.2", provider="openai")
     assert cap.extra["endpoints"][0]["base_url"] == "https://api.openai.com/v1"
 
 
@@ -691,7 +682,7 @@ def test_catalog_profile_refs_are_valid_and_expand_via_public_api():
                 if type(value) is int:
                     assert 0 <= value < len(table), (entry.name, field, value)
                     checked += 1
-    assert checked > 2000
+    assert checked > 1900
 
     document = llmcapa.get("nova-2-lite-v1", provider="amazon").document
     assert document is not None and document.accepts_file is True
@@ -809,13 +800,19 @@ def test_google_thinking_controls_are_provider_specific():
 
 
 def test_tokenizer_name():
-    gpt = llmcapa.get("gpt-4o")
-    assert gpt.tokenizer_name == "o200k_base"
+    gpt = llmcapa.get("gpt-5.2", provider="openai")
+    assert gpt.tokenizer_name == "GPT"
 
 
 def test_estimate_tokens():
-    gpt4o = llmcapa.get("gpt-4o")
-    gpt4 = llmcapa.get("gpt-4")
+    # The retired catalog models that carried the tiktoken encoding names
+    # are gone, so exercise the estimator with synthetic records.
+    gpt4o = Capability(
+        provider="test", model_id="o200k-model", tokenizer_name="o200k_base"
+    )
+    gpt4 = Capability(
+        provider="test", model_id="cl100k-model", tokenizer_name="cl100k_base"
+    )
 
     # English
     eng = "Hello world! This is a test."
@@ -850,9 +847,9 @@ def test_features_list():
     assert "multimodal" in feats
     assert "reasoning_effort" not in feats
 
-    o1 = llmcapa.get("o1")
-    o1_feats = o1.features()
-    assert "reasoning_effort" in o1_feats
+    # A model with documented effort values reports the feature.
+    astra = llmcapa.get("gpt-6-astra", provider="openai")
+    assert "reasoning_effort" in astra.features()
 
 
 def test_openrouter_current_image_generation_routes_are_in_bundled_catalog():

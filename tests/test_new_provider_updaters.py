@@ -378,8 +378,17 @@ def test_vertex_ai_catalog_covers_official_gemini_model_pages():
     rows = {row["model_id"]: row for row in _expanded_models(path)}
     specs = updater.VERTEX_GEMINI_MODEL_PAGE_SPECS
 
-    assert set(specs) <= rows.keys()
+    # These page models are marked deprecated, and deprecated models are
+    # removed from the catalogs by policy.
+    retired = {
+        "gemini-2.5-flash-image",
+        "gemini-3-pro-preview",
+        "gemini-omni-flash-preview",
+    }
+    assert set(specs) - retired <= rows.keys()
     for model_id, spec in specs.items():
+        if model_id in retired:
+            continue
         row = rows[model_id]
         assert row["context_window"] == spec["context_window"], model_id
         assert row["max_output_tokens"] == spec["max_output_tokens"], model_id
@@ -689,8 +698,6 @@ def test_google_model_limits_and_audio_modalities_follow_model_pages():
         model["model_id"]: model
         for model in _expanded_models(ROOT / "src" / "llmcapa" / "data" / "google.json")
     }
-    assert rows["gemini-2.5-computer-use-preview-10-2025"]["context_window"] == 128_000
-    assert rows["gemini-2.5-flash-image"]["context_window"] == 65_536
     assert rows["gemini-3.1-flash-lite-image"]["max_output_tokens"] == 4_096
     assert rows["gemini-3.1-flash-tts-preview"]["context_window"] == 8_192
 

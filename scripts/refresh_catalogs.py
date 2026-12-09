@@ -139,6 +139,23 @@ def retain_unlisted_models(
     return len(missing)
 
 
+def drop_deprecated_models(catalog: dict[str, Any]) -> int:
+    """Remove rows marked deprecated; retired models leave the catalog.
+
+    Catalogs keep only models their provider still offers. A row whose
+    own record says it is deprecated is dropped on refresh instead of
+    being carried forward (or retained) forever.
+    """
+    rows = catalog.get("models")
+    if not isinstance(rows, list):
+        return 0
+    kept = [row for row in rows if row.get("deprecated") is not True]
+    dropped = len(rows) - len(kept)
+    if dropped:
+        catalog["models"] = kept
+    return dropped
+
+
 def _has_authoritative_hf_pipeline_change(
     previous: dict[str, Any], refreshed: dict[str, Any]
 ) -> bool:
@@ -344,6 +361,10 @@ def validate_refreshed_catalog(
     for model_id, previous_row in old.items():
         refreshed = new.get(model_id)
         if refreshed is None:
+            if previous_row.get("deprecated") is True:
+                # Deprecated rows are dropped on refresh by policy; their
+                # disappearance is the one reviewed removal.
+                continue
             # An omitted row is not evidence of retirement. Preserve the
             # existing catalog until an explicit, reviewed removal is made.
             raise ValueError(f"{model_id}: model disappeared from provider catalog")
@@ -711,9 +732,10 @@ def run_provider(
         updated = load_catalog(path)
         retained = retain_unlisted_models(previous, updated)
         fallbacks = preserve_known_capabilities(previous, updated)
+        dropped = drop_deprecated_models(updated)
         raw_updated = json.loads(path.read_text(encoding="utf-8"))
         saved = raw_updated
-        if retained or fallbacks:
+        if retained or fallbacks or dropped:
             if is_hf_overlay(raw_updated):
                 source = json.loads(
                     (path.parent / "huggingface.json").read_text(encoding="utf-8")
@@ -723,12 +745,15 @@ def run_provider(
                 )
             else:
                 saved = updated
-        if relative_path in touched or retained or fallbacks:
+        if relative_path in touched or retained or fallbacks or dropped:
             path.write_bytes(serialize_json(saved).encode("utf-8"))
-        if retained or fallbacks:
+        if retained or fallbacks or dropped:
             with log_path.open("a", encoding="utf-8") as log:
                 log.write("\nRefresh safety fallbacks applied:")
-                log.write(f" retained_rows={retained}; capability_rows={fallbacks}.\n")
+                log.write(
+                    f" retained_rows={retained}; capability_rows={fallbacks};"
+                    f" dropped_deprecated_rows={dropped}.\n"
+                )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
         validate_refreshed_catalog(previous, updated)

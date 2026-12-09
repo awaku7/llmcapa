@@ -89,7 +89,7 @@ def test_image_capability_distinguishes_unknown_from_unsupported():
 def test_openai_image_catalog_records_expose_image_capability():
     flare = llmcapa.get("gpt-image-2.5-flare", provider="openai")
     sunburst = llmcapa.get("gpt-image-2.5-sunburst", provider="openai")
-    gpt_image_1 = llmcapa.get("gpt-image-1", provider="openai")
+    gpt_image_1 = llmcapa.get("gpt-image-2.6-flare", provider="openai")
 
     assert flare.image is not None
     assert flare.image.max_input_images == 16
@@ -109,13 +109,13 @@ def test_openai_image_catalog_records_expose_image_capability():
     assert sunburst.image.source_url.endswith("gpt-image-2.5-sunburst.md")
     assert gpt_image_1.image is not None
     assert gpt_image_1.image.generation is True
-    assert gpt_image_1.image.source_url.endswith("gpt-image-1.md")
+    assert gpt_image_1.image.source_url.endswith("gpt-image-2.6-flare.md")
 
 
 def test_generation_and_vision_catalogs_are_separate():
     xai_image = llmcapa.get("grok-imagine-image", provider="xai")
     google_image = llmcapa.get("gemini-3-pro-image", provider="google")
-    vision_only = llmcapa.get("gpt-4o", provider="openai")
+    vision_only = llmcapa.get("gpt-5.2", provider="openai")
 
     assert xai_image.image is not None
     assert xai_image.image.generation is True
