@@ -165,6 +165,8 @@ def test_google_reconcile_clears_stale_guide_blocks_for_any_generation():
     assert custom["computer_use"]["supported"] is True
     # Still listed: the capability is (re)applied.
     assert listed["computer_use"]["supported"] is True
+
+
 AMAZON_PAGE = """\
 ## Supported models and tool types
 
