@@ -42,6 +42,9 @@ INSTALLED = (
 SOURCE_BEDROCK = "https://aws.amazon.com/bedrock/pricing/"
 SOURCE_NOVA = "https://aws.amazon.com/nova/pricing/"
 MODEL_CARDS_URL = "https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.md"
+COMPACTION_SOURCE = (
+    "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-compaction.md"
+)
 BEDROCK_DOCS_BASE = "https://docs.aws.amazon.com/bedrock/latest/userguide/"
 BEDROCK_RUNTIME_URL = "https://bedrock-runtime.{region}.amazonaws.com"
 BEDROCK_MANTLE_URL = "https://bedrock-mantle.{region}.api.aws"
@@ -824,6 +827,63 @@ def add_bedrock_claude_models(
     return inserted
 
 
+def parse_bedrock_compaction_models(markdown: str) -> set[str]:
+    """Bedrock model ids supporting threshold compaction (compact-2026-01-12).
+
+    AWS's compaction page states the mechanism's supported models in a
+    table right after the sentence "The `compact-2026-01-12` mechanism
+    is supported on the following models:". The on-demand mechanism
+    (compact-2026-09-04) is scoped per model card instead, so it is not
+    derived here. Raises ValueError when the table is not found.
+    """
+    anchor = "mechanism is supported on the following models:"
+    index = markdown.find(anchor)
+    if index < 0:
+        raise ValueError("Bedrock compaction model table anchor not found")
+    models: set[str] = set()
+    for line in markdown[index:].splitlines()[1:]:
+        row = re.match(r"\| [^|]+ \| `(anthropic\.[a-z0-9.\-:]+)` \|", line)
+        if row:
+            models.add(row.group(1))
+        elif models:
+            break
+    if not models:
+        raise ValueError("Bedrock compaction model table is empty")
+    return models
+
+
+def fetch_bedrock_compaction_models(fetcher=None) -> set[str]:
+    """Fetch and parse the AWS Bedrock compaction page."""
+    fetch_fn = fetcher or fetch_text
+    return parse_bedrock_compaction_models(fetch_fn(COMPACTION_SOURCE))
+
+
+def apply_bedrock_compaction(models: list[dict], supported: set[str]) -> int:
+    """Apply the Bedrock threshold-compaction derivation. Returns changes."""
+    changed = 0
+    for model in models:
+        model_id = str(model.get("model_id", ""))
+        if not model_id.startswith("anthropic."):
+            continue
+        before = (
+            model.get("supports_server_compaction"),
+            model.get("server_compaction_forms"),
+        )
+        if model_id in supported:
+            model["supports_server_compaction"] = True
+            model["server_compaction_forms"] = ["threshold"]
+        elif model.get("supports_server_compaction"):
+            model["supports_server_compaction"] = False
+            model.pop("server_compaction_forms", None)
+        after = (
+            model.get("supports_server_compaction"),
+            model.get("server_compaction_forms"),
+        )
+        if before != after:
+            changed += 1
+    return changed
+
+
 def mirror_claude_effort_values(
     models: list[dict], anthropic_models: dict[str, dict] | None = None
 ) -> int:
@@ -1010,6 +1070,16 @@ def build(
         elif (model.get("computer_use") or {}).get("provider") == "amazon":
             model.pop("computer_use", None)
     mirrored = mirror_claude_effort_values(models)
+    try:
+        compaction_changed = apply_bedrock_compaction(
+            models, fetch_bedrock_compaction_models()
+        )
+    except (OSError, ValueError) as exc:
+        # One docs page must not abort the whole Bedrock refresh; keep
+        # the catalog's current compaction values instead.
+        compaction_changed = -1
+        print(f"Bedrock compaction derivation skipped: {exc}")
+    print(f"Bedrock Claude compaction records updated={compaction_changed}")
     print(f"Bedrock Claude Computer Use models inserted={bedrock_claude_inserted}")
     print(f"Bedrock Claude effort records mirrored={mirrored}")
     return dedupe_model_ids(models)

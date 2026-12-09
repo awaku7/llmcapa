@@ -357,6 +357,28 @@ def load_listmodels() -> list[dict]:
     return out
 
 
+def apply_server_compaction(models: list[dict]) -> None:
+    """Mark server-side compaction for Grok language models.
+
+    xAI documents the on-demand compaction endpoint
+    (``POST /v1/responses/compact``) for its Responses API without
+    scoping it per model, and the catalog's own responses flag is a
+    stale hand-kept value that only marks grok-4.7, so the
+    provider-level rule covers every chat-capable text model
+    (owner decision, 2026-12-09). xAI parses but does not execute
+    ``context_management``, so only the on-demand form is marked.
+    """
+    for model in models:
+        if model.get("supports_chat_completion") and "text" in (
+            model.get("output_modalities") or []
+        ):
+            model["supports_server_compaction"] = True
+            model["server_compaction_forms"] = ["on_demand"]
+        elif model.get("supports_server_compaction"):
+            model["supports_server_compaction"] = False
+            model.pop("server_compaction_forms", None)
+
+
 def build() -> list[dict]:
     models: list[dict] = []
     try:
@@ -382,6 +404,7 @@ def build() -> list[dict]:
         models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
     for spec in LEGACY:
         models.append(legacy_row(spec, previous=previous.get(spec["model_id"])))
+    apply_server_compaction(models)
     return models
 
 

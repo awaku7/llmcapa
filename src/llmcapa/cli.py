@@ -310,6 +310,10 @@ _COLUMNS: dict[str, tuple[str, Callable[[Capability], str]]] = {
         "interactions_api",
         lambda c: _tri(c.supports_interactions_api),
     ),
+    "compaction": (
+        "compaction",
+        lambda c: _tri(c.supports_server_compaction),
+    ),
     "google_api": ("google_api", lambda c: _tri(c.supports_google_api)),
     "anthropic_api": ("anthropic_api", lambda c: _tri(c.supports_anthropic_api)),
     "in_mod": ("in_mod", lambda c: ",".join(c.input_modalities) or "-"),
@@ -422,6 +426,7 @@ _FLAG_SORT = {
     "streaming": "supports_streaming",
     "responses_api": "supports_responses_api",
     "interactions_api": "supports_interactions_api",
+    "compaction": "supports_server_compaction",
     "google_api": "supports_google_api",
     "anthropic_api": "supports_anthropic_api",
 }

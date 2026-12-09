@@ -69,6 +69,12 @@ def anthropic_tool_search_support(model_id: str) -> bool | None:
 # by hand (a hand-written list is how "adaptive" -- a thinking mode, not an
 # effort level -- once landed in claude-fable-5's values).
 EFFORT_SOURCE = "https://platform.claude.com/docs/en/build-with-claude/effort"
+COMPACTION_THRESHOLD_SOURCE = (
+    "https://platform.claude.com/docs/en/build-with-claude/compaction-threshold"
+)
+COMPACTION_ON_DEMAND_SOURCE = (
+    "https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand"
+)
 _EFFORT_BASE_VALUES = ("low", "medium", "high")
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
@@ -141,6 +147,73 @@ def parse_effort_support(markdown: str) -> dict[str, list[str]]:
                 f"effort {level} lists models missing from availability: {unknown}"
             )
     return support
+
+
+def parse_compaction_models(markdown: str) -> set[str]:
+    """Model ids from one compaction page's frontmatter supportedModels.
+
+    Both compaction pages carry a machine-readable ``supportedModels``
+    list in their featureMetadata frontmatter. Raises ValueError when
+    the list is missing or empty, so a docs restructure stops the
+    refresh instead of silently dropping the capability.
+    """
+    import re
+
+    match = re.search(
+        r"^  supportedModels:\s*\n((?:    - .+\n)+)",
+        markdown,
+        re.MULTILINE,
+    )
+    if match is None:
+        raise ValueError("compaction supportedModels list not found")
+    models = {
+        line.split("- ", 1)[1].strip()
+        for line in match.group(1).splitlines()
+        if line.strip()
+    }
+    if not models:
+        raise ValueError("compaction supportedModels list is empty")
+    return models
+
+
+def fetch_compaction_support(fetcher=None) -> dict[str, list[str]]:
+    """Derive per-model compaction forms from the two official pages.
+
+    The threshold page (compact-2026-01-12) and the on-demand page
+    (compact-2026-09-04) list their supported models separately; the
+    lists differ (e.g. claude-haiku-4-5-20251001 is threshold-only).
+    """
+    fetch_fn = fetcher or fetch
+    threshold = parse_compaction_models(fetch_fn(COMPACTION_THRESHOLD_SOURCE + ".md"))
+    on_demand = parse_compaction_models(fetch_fn(COMPACTION_ON_DEMAND_SOURCE + ".md"))
+    support: dict[str, list[str]] = {}
+    for model_id in threshold:
+        support[model_id] = ["threshold"]
+    for model_id in on_demand:
+        support.setdefault(model_id, []).append("on_demand")
+    return support
+
+
+def apply_compaction_support(model: dict, support: dict[str, list[str]]) -> None:
+    """Apply the compaction-page derivation to one catalog record.
+
+    The pages name dated snapshot ids (e.g. claude-haiku-4-5-20251001)
+    that the catalog carries as aliases of the bare record, so aliases
+    resolve to the same forms.
+    """
+    forms = support.get(str(model.get("model_id", "")))
+    if forms is None:
+        for alias in model.get("aliases") or []:
+            forms = support.get(str(alias))
+            if forms is not None:
+                break
+    if forms is None:
+        if model.get("supports_server_compaction"):
+            model["supports_server_compaction"] = False
+            model.pop("server_compaction_forms", None)
+        return
+    model["supports_server_compaction"] = True
+    model["server_compaction_forms"] = list(forms)
 
 
 def fetch_effort_support(fetcher=None) -> dict[str, list[str]]:
@@ -624,6 +697,7 @@ def build() -> list[dict]:
     if not discovered:
         raise RuntimeError("Anthropic pricing table not found; refusing to overwrite")
     effort_support = fetch_effort_support()
+    compaction_support = fetch_compaction_support()
     previous = {}
     if OUT.exists():
         previous = {
@@ -714,6 +788,10 @@ def build() -> list[dict]:
     # last so they replace the template defaults and reconciled lists.
     for model in models:
         apply_effort_support(model, effort_support)
+    # Server-side compaction support comes from the two official
+    # compaction pages, applied last for the same reason as effort.
+    for model in models:
+        apply_compaction_support(model, compaction_support)
     return dedupe_model_ids(models)
 
 
