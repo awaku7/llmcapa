@@ -1,84 +1,266 @@
-"""Build/refresh moonshot.json (Kimi) from official platform.kimi.ai pricing.
+"""Build/refresh moonshot.json (Kimi) from the official platform.kimi.ai docs.
 
-Sources (Playwright live 2026-07-18):
-- https://platform.kimi.ai/docs/pricing/chat
-- https://platform.kimi.ai/docs/pricing/chat-k27-code
-- https://platform.kimi.ai/docs/pricing/chat-k26
-- https://platform.kimi.ai/docs/pricing/chat-k25
-- Overview: multimodal for K3 / K2.7 Code / K2.6 (text+image+video)
+Everything in the catalog is derived from the live docs at refresh time:
+
+- Roster, prices and per-series context windows: the pricing page
+  https://platform.kimi.ai/docs/pricing/chat (the Markdown form carries
+  the series context sentences; the price tables themselves only exist
+  in the HTML page payload, so both forms are fetched).
+- Current / deprecated placement and the deprecation notes kept on the
+  K2 records: the model list https://platform.kimi.ai/docs/models.md
+- Reasoning effort values: the thinking-models guide
+  https://platform.kimi.ai/docs/guide/use-thinking-models.md
+- Vision models: the vision guide
+  https://platform.kimi.ai/docs/guide/use-kimi-vision-model.md
+
+The K2 series models on the pricing table are listed as deprecated on
+the model list (no new registrations; retirement planned for the end of
+December 2026), but existing users can still call them, so they stay in
+the catalog with the official note attached (owner decision, 2026-12-09).
+Models that no longer appear on the pricing table (kimi-k2.5,
+kimi-k2-thinking, the Moonshot V1 family, ...) leave the catalog.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import urllib.request
 from pathlib import Path
-
-from _metadata_loader import context_window_override
 
 WORKDIR = Path(__file__).resolve().parents[1]
 DATA = WORKDIR / "src" / "llmcapa" / "data"
 INSTALLED_DIR = Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data"
 SOURCE = "https://platform.kimi.ai/docs/pricing/chat"
+PRICING_MARKDOWN = SOURCE + ".md"
+MODELS_SOURCE = "https://platform.kimi.ai/docs/models.md"
+THINKING_SOURCE = "https://platform.kimi.ai/docs/guide/use-thinking-models.md"
+VISION_SOURCE = "https://platform.kimi.ai/docs/guide/use-kimi-vision-model.md"
 
 
-def row(
+def _fetch_text(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+# --- pricing page -------------------------------------------------------
+
+
+def parse_pricing_tables(html: str) -> dict[str, dict]:
+    """Extract the pricing rows embedded in the pricing page payload.
+
+    Rows appear either as a link cell (K3 table) or a plain cell (K2
+    table), followed by `$X / MTok` price strings. The K3 table has five
+    prices (input, output, cached input, 5m cache writes, 1h cache
+    writes); the K2 table has three (no cache-write columns). Anything
+    else fails closed.
+    """
+    patterns = (
+        re.compile(r"children:`(kimi-[a-z0-9.\-]+)`\}\),((?:`\$[\d.]+ / MTok`,?)+)\]"),
+        re.compile(r"\[`(kimi-[a-z0-9.\-]+)`,((?:`\$[\d.]+ / MTok`,?)+)\]"),
+    )
+    models: dict[str, dict] = {}
+    for pattern in patterns:
+        for match in pattern.finditer(html):
+            model_id = match.group(1)
+            prices = [
+                float(value)
+                for value in re.findall(r"\$([\d.]+) / MTok", match.group(2))
+            ]
+            if len(prices) == 5:
+                entry = {
+                    "series": "k3",
+                    "input": prices[0],
+                    "output": prices[1],
+                    "cached_input": prices[2],
+                    "cache_write_5m": prices[3],
+                    "cache_write_1h": prices[4],
+                }
+            elif len(prices) == 3:
+                entry = {
+                    "series": "k2",
+                    "input": prices[0],
+                    "output": prices[1],
+                    "cached_input": prices[2],
+                    "cache_write_5m": None,
+                    "cache_write_1h": None,
+                }
+            else:
+                raise ValueError(f"pricing row for {model_id} has {len(prices)} prices")
+            previous = models.get(model_id)
+            if previous is not None and previous != entry:
+                raise ValueError(f"conflicting pricing rows for {model_id}")
+            models[model_id] = entry
+    if not models:
+        raise ValueError("no pricing rows found on the pricing page")
+    return models
+
+
+def parse_series_contexts(markdown: str) -> dict[str, int]:
+    """Per-series context windows from the pricing page prose."""
+    contexts: dict[str, int] = {}
+    for series in ("K3", "K2"):
+        match = re.search(
+            rf"All {series} series models support a ([\d,]+)-token context window",
+            markdown,
+        )
+        if not match:
+            raise ValueError(f"no context sentence for the {series} series")
+        contexts[series.lower()] = int(match.group(1).replace(",", ""))
+    return contexts
+
+
+# --- model list ---------------------------------------------------------
+
+
+def _model_table(markdown: str, heading: str) -> dict[str, str]:
+    match = re.search(
+        rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)",
+        markdown,
+        re.MULTILINE | re.DOTALL,
+    )
+    if not match:
+        raise ValueError(f"model list section not found: {heading}")
+    models: dict[str, str] = {}
+    for row in re.finditer(r"^\| `([^`]+)` \| (.+?) \|$", match.group(1), re.MULTILINE):
+        models[row.group(1)] = row.group(2).strip()
+    if not models:
+        raise ValueError(f"model list section is empty: {heading}")
+    return models
+
+
+def parse_model_list(markdown: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(current, deprecated) model ids with their official descriptions."""
+    current = _model_table(markdown, "Multi-modal Model")
+    deprecated = _model_table(markdown, "Deprecated Models")
+    overlap = set(current) & set(deprecated)
+    if overlap:
+        raise ValueError(f"models listed as current and deprecated: {overlap}")
+    return current, deprecated
+
+
+# --- guides -------------------------------------------------------------
+
+
+def parse_thinking_models(markdown: str) -> dict[str, list[str]]:
+    """Reasoning effort values per model from the thinking-models guide.
+
+    The guide's model bullets either enumerate the values or state the
+    model "follows the same thinking behavior as" another listed model,
+    in which case it inherits that model's values.
+    """
+    bullets: dict[str, str] = {}
+    for match in re.finditer(
+        r"^\* \*\*`(kimi-[a-z0-9.\-]+)`\*\*: (.+)$", markdown, re.MULTILINE
+    ):
+        bullets[match.group(1)] = match.group(2)
+    if not bullets:
+        raise ValueError("no thinking model bullets found")
+    efforts: dict[str, list[str]] = {}
+    inherits: dict[str, str] = {}
+    for model_id, text in bullets.items():
+        quoted: list[str] = []
+        if "reasoning_effort" in text and "supports" in text:
+            enumeration = text.split("supports", 1)[1].split("(default", 1)[0]
+            for value in re.findall(r'"([a-z]+)"', enumeration):
+                if value not in quoted:
+                    quoted.append(value)
+        if quoted:
+            efforts[model_id] = quoted
+        elif "same thinking behavior as" in text:
+            inherits[model_id] = text
+        else:
+            raise ValueError(f"cannot derive thinking behavior for {model_id}")
+    for model_id in inherits:
+        for other_id, values in efforts.items():
+            if other_id != model_id:
+                efforts[model_id] = list(values)
+                break
+        else:
+            raise ValueError(f"no thinking model to inherit from for {model_id}")
+    return efforts
+
+
+def parse_vision_models(markdown: str) -> set[str]:
+    """Models the vision guide names as taking text, image and video input."""
+    for line in markdown.splitlines():
+        if "support text, image, and video input" in line:
+            models = set(re.findall(r"`(kimi-[a-z0-9.\-]+)`", line))
+            if models:
+                return models
+    raise ValueError("vision guide names no models")
+
+
+def _display_name(model_id: str) -> str:
+    parts = []
+    for token in model_id.split("-"):
+        if token == "kimi":
+            parts.append("Kimi")
+        elif token == "highspeed":
+            parts.append("HighSpeed")
+        else:
+            parts.append(token[:1].upper() + token[1:])
+    return " ".join(parts)
+
+
+def _variant_bases(current: dict[str, str]) -> dict[str, str]:
+    """Map a variant model id to the id of the model it is a variant of,
+    from the model list's own descriptions ("The high-speed variant of
+    Kimi K3.1 Pro ...")."""
+    by_display = {_display_name(model_id): model_id for model_id in current}
+    variants: dict[str, str] = {}
+    for model_id, description in current.items():
+        match = re.search(
+            r"variant of (Kimi [A-Za-z0-9. ]+?)(?: —| - |,|\.)", description
+        )
+        if match and match.group(1).strip() in by_display:
+            variants[model_id] = by_display[match.group(1).strip()]
+    return variants
+
+
+# --- catalog rows ---------------------------------------------------------
+
+
+def _row(
     *,
     model_id: str,
-    display: str,
-    inp: float,
-    out: float,
-    cache_hit: float | None = None,
-    aliases: list[str] | None = None,
-    deprecated: bool = False,
-    reasoning: bool = True,
-    effort_values: list[str] | None = None,
-    vision: bool = False,
-    video: bool = False,
-    max_out: int = 0,
-    extra_notes: dict | None = None,
+    pricing: dict,
+    context_window: int,
+    effort_values: list[str] | None,
+    vision: bool,
+    deprecation_note: str | None,
 ) -> dict:
-    aliases = list(aliases or [])
-    context_override = context_window_override("moonshot", model_id) or {}
-    context_window = int(context_override.get("context_window", 0) or 0)
-    # Native catalog only. Route-qualified IDs such as
-    # moonshotai/<id> belong to aggregator catalogs (openrouter,
-    # together) and must not be added as native aliases.
     modalities = ["text"]
     if vision:
-        modalities.append("image")
-    if video:
-        modalities.append("video")
+        modalities.extend(["image", "video"])
     extra: dict = {"source": SOURCE}
-    override_source = context_override.get("source")
-    if override_source:
-        extra["context_window_source"] = override_source
-        extra["context_window_basis"] = context_override.get(
-            "basis", "official_metadata_fallback"
-        )
-    if cache_hit is not None:
-        extra["cached_input_per_1m"] = cache_hit
-        # official tables: Cache Hit / Cache Miss / Output
-        # pricing.input_per_1m = cache miss
-        extra["cache_miss_input_per_1m"] = inp
-    if extra_notes:
-        extra.update(extra_notes)
+    if pricing["cached_input"] is not None:
+        extra["cached_input_per_1m"] = pricing["cached_input"]
+        # The base input price is the cache-miss price.
+        extra["cache_miss_input_per_1m"] = pricing["input"]
+    if pricing["cache_write_5m"] is not None:
+        extra["cache_write_5m_per_1m"] = pricing["cache_write_5m"]
+        extra["cache_write_1h_per_1m"] = pricing["cache_write_1h"]
+    if deprecation_note:
+        extra["deprecation_note"] = deprecation_note
     return {
         "provider": "moonshot",
         "model_id": model_id,
-        "display_name": display,
+        "display_name": _display_name(model_id),
         "context_window": context_window,
-        "max_output_tokens": max_out,
+        "max_output_tokens": 0,
         "input_modalities": modalities,
         "output_modalities": ["text"],
         "supports_function_calling": True,
         "supports_json_mode": True,
         "supports_streaming": True,
         "supports_vision": vision,
-        "supports_reasoning": reasoning,
+        "supports_reasoning": True,
         "supports_chat_completion": True,
         "supports_responses_api": False,
-        "supports_reasoning_effort": reasoning,
+        "supports_reasoning_effort": effort_values is not None,
         **({"reasoning_effort_values": list(effort_values)} if effort_values else {}),
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
@@ -86,177 +268,78 @@ def row(
         "supports_fim": False,
         "tokenizer_name": "",
         "knowledge_cutoff": None,
-        "deprecated": deprecated,
-        "aliases": aliases,
+        "deprecated": False,
+        "aliases": [],
         "license_type": "api",
         "pricing": {
-            "input_per_1m": inp,
-            "output_per_1m": out,
+            "input_per_1m": pricing["input"],
+            "output_per_1m": pricing["output"],
             "currency": "USD",
         },
         "extra": extra,
     }
 
 
-def build() -> list[dict]:
+def build(
+    *,
+    pricing_html: str | None = None,
+    pricing_markdown: str | None = None,
+    models_markdown: str | None = None,
+    thinking_markdown: str | None = None,
+    vision_markdown: str | None = None,
+) -> list[dict]:
+    if pricing_html is None:
+        pricing_html = _fetch_text(SOURCE)
+    if pricing_markdown is None:
+        pricing_markdown = _fetch_text(PRICING_MARKDOWN)
+    if models_markdown is None:
+        models_markdown = _fetch_text(MODELS_SOURCE)
+    if thinking_markdown is None:
+        thinking_markdown = _fetch_text(THINKING_SOURCE)
+    if vision_markdown is None:
+        vision_markdown = _fetch_text(VISION_SOURCE)
+
+    prices = parse_pricing_tables(pricing_html)
+    contexts = parse_series_contexts(pricing_markdown)
+    current, deprecated = parse_model_list(models_markdown)
+    efforts = parse_thinking_models(thinking_markdown)
+    vision_models = parse_vision_models(vision_markdown)
+    variants = _variant_bases(current)
+
     models: list[dict] = []
-
-    # Flagship K3 — official: Cache Hit $0.30 / Cache Miss $3.00 / Output $15 @ 1M
-    models.append(
-        row(
-            model_id="kimi-k3",
-            display="Kimi K3",
-            inp=3.0,
-            out=15.0,
-            cache_hit=0.30,
-            aliases=["kimi-latest", "moonshotai/kimi-latest", "kimi/kimi-k3"],
-            reasoning=True,
-            effort_values=["low", "high", "max"],
-            vision=True,
-            video=True,
-            extra_notes={
-                "flagship": True,
-                "params": "2.8T",
-                "note": "Always reasons; tool_choice + dynamically loaded tools; reasoning_effort=max",
-                "official_table": "cache_hit=$0.30 cache_miss=$3.00 output=$15.00 @1M ctx",
-            },
-        )
-    )
-
-    # K2.7 Code — official: $0.19 / $0.95 / $4.00 @ 256k
-    models.append(
-        row(
-            model_id="kimi-k2.7-code",
-            display="Kimi K2.7 Code",
-            aliases=["kimi/kimi-k2.7-code"],
-            inp=0.95,
-            out=4.0,
-            cache_hit=0.19,
-            reasoning=True,
-            effort_values=["low", "high", "max"],
-            vision=True,
-            video=True,
-            extra_notes={
-                "specialty": "code",
-                "official_table": "cache_hit=$0.19 cache_miss=$0.95 output=$4.00 @256k",
-            },
-        )
-    )
-    # K2.7 Code HighSpeed — official: $0.38 / $1.90 / $8.00 (~180 tok/s, up to 260)
-    models.append(
-        row(
-            model_id="kimi-k2.7-code-highspeed",
-            display="Kimi K2.7 Code HighSpeed",
-            aliases=[
-                "moonshotai/kimi-k2.7-code-highspeed",
-                "kimi/kimi-k2.7-code-highspeed",
-            ],
-            inp=1.90,
-            out=8.0,
-            cache_hit=0.38,
-            reasoning=True,
-            effort_values=["low", "high", "max"],
-            vision=True,
-            video=True,
-            extra_notes={
-                "specialty": "code",
-                "highspeed": True,
-                "approx_output_tps": 180,
-                "peak_output_tps_short_ctx": 260,
-                "official_table": "cache_hit=$0.38 cache_miss=$1.90 output=$8.00 @256k",
-            },
-        )
-    )
-    # K2.6 — official: $0.16 / $0.95 / $4.00
-    models.append(
-        row(
-            model_id="kimi-k2.6",
-            display="Kimi K2.6",
-            aliases=["kimi/kimi-k2.6"],
-            inp=0.95,
-            out=4.0,
-            cache_hit=0.16,
-            reasoning=True,
-            effort_values=["low", "high", "max"],
-            vision=True,
-            video=True,
-            extra_notes={
-                "official_table": "cache_hit=$0.16 cache_miss=$0.95 output=$4.00 @256k",
-            },
-        )
-    )
-    # K2.5 — official: $0.10 / $0.60 / $3.00
-    models.append(
-        row(
-            model_id="kimi-k2.5",
-            display="Kimi K2.5",
-            aliases=["kimi/kimi-k2.5"],
-            inp=0.60,
-            out=3.0,
-            cache_hit=0.10,
-            reasoning=True,
-            vision=True,
-            video=True,
-            extra_notes={
-                "official_table": "cache_hit=$0.10 cache_miss=$0.60 output=$3.00 @256k",
-            },
-        )
-    )
-    # Older K2 family — retain prior catalog prices (not re-listed on main pricing nav)
-    models.append(
-        row(
-            model_id="kimi-k2-thinking",
-            display="Kimi K2 Thinking",
-            aliases=["kimi/kimi-k2-thinking"],
-            inp=0.60,
-            out=2.50,
-            cache_hit=0.15,
-            reasoning=True,
-            effort_values=["low", "high", "max"],
-            extra_notes={"status": "legacy-k2-family"},
-        )
-    )
-    models.append(
-        row(
-            model_id="kimi-k2-0905",
-            display="Kimi K2 0905",
-            aliases=["kimi/kimi-k2-0905"],
-            inp=0.60,
-            out=2.50,
-            reasoning=True,
-            extra_notes={"status": "legacy-k2-family"},
-        )
-    )
-    models.append(
-        row(
-            model_id="kimi-k2",
-            display="Kimi K2",
-            aliases=["kimi/kimi-k2"],
-            inp=0.57,
-            out=2.30,
-            reasoning=True,
-            extra_notes={"status": "legacy-k2-family"},
-        )
-    )
-
-    # Moonshot V1 legacy family
-    for mid, disp, inp, out in [
-        ("moonshot-v1-8k", "Moonshot V1 8K", 0.20, 2.0),
-        ("moonshot-v1-32k", "Moonshot V1 32K", 1.0, 3.0),
-        ("moonshot-v1-128k", "Moonshot V1 128K", 2.0, 5.0),
-    ]:
+    for model_id, pricing in prices.items():
+        if model_id in deprecated:
+            if pricing["series"] != "k2":
+                raise ValueError(
+                    f"deprecated model {model_id} is not in the K2 pricing table"
+                )
+            note = deprecated[model_id]
+        elif model_id in current:
+            note = None
+        else:
+            raise ValueError(f"priced model {model_id} is not on the model list")
+        effort_values = efforts.get(model_id)
+        vision = model_id in vision_models
+        base_id = variants.get(model_id)
+        if base_id is not None:
+            # A documented variant shares its base model's documented
+            # behavior unless the guides name it separately.
+            if effort_values is None:
+                effort_values = efforts.get(base_id)
+            vision = vision or base_id in vision_models
         models.append(
-            row(
-                model_id=mid,
-                display=disp,
-                inp=inp,
-                out=out,
-                reasoning=False,
-                deprecated=True,
-                extra_notes={"status": "legacy-v1"},
+            _row(
+                model_id=model_id,
+                pricing=pricing,
+                context_window=contexts[pricing["series"]],
+                effort_values=effort_values,
+                vision=vision,
+                deprecation_note=note,
             )
         )
-
+    missing = set(current) - set(prices)
+    if missing:
+        raise ValueError(f"current models missing from the pricing table: {missing}")
     return models
 
 
@@ -274,31 +357,25 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     payload = {"models": models}
     out.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
     )
 
     if INSTALLED_DIR.exists() and out.resolve() != (INSTALLED_DIR / out.name).resolve():
         shutil.copy2(out, INSTALLED_DIR / out.name)
 
-    active = sum(1 for m in models if not m.get("deprecated"))
-    deprecated = sum(1 for m in models if m.get("deprecated"))
     priced = sum(
         1 for m in models if (m.get("pricing") or {}).get("input_per_1m") is not None
     )
-    print(
-        f"{out.name}: {len(models)} models "
-        f"(active={active} / deprecated={deprecated} / priced={priced})",
-        flush=True,
-    )
+    print(f"{out.name}: {len(models)} models (priced={priced})", flush=True)
     for m in models:
-        if not m.get("deprecated"):
-            p = m["pricing"]
-            ch = (m.get("extra") or {}).get("cached_input_per_1m")
-            print(
-                f"  {m['model_id']:28} ${p['input_per_1m']}/${p['output_per_1m']}"
-                f" cache_hit={ch} ctx={m['context_window']}",
-                flush=True,
-            )
+        p = m["pricing"]
+        ch = (m.get("extra") or {}).get("cached_input_per_1m")
+        print(
+            f"  {m['model_id']:28} ${p['input_per_1m']}/${p['output_per_1m']}"
+            f" cache_hit={ch} ctx={m['context_window']}",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
