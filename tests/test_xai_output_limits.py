@@ -128,8 +128,8 @@ def test_build_preserves_previous_limit_after_docs_refresh(tmp_path, monkeypatch
     monkeypatch.setattr(updater, "OUT", target)
     monkeypatch.setattr(updater, "LISTMODELS_FALLBACK", False)
     monkeypatch.setattr(updater, "load_listmodels", lambda: [_entry()])
-    monkeypatch.setattr(updater, "IMAGINE_MODELS", [])
-    monkeypatch.setattr(updater, "VOICE_MODELS", [])
+    monkeypatch.setattr(updater, "fetch_docs_metadata", lambda ids: {})
+    monkeypatch.setattr(updater, "fetch_specialty_specs", list)
     [row] = updater.build()
     assert row["max_output_tokens"] == 65_536
     assert row["extra"]["max_output_tokens_status"] == "retained_previous"
@@ -140,7 +140,7 @@ def test_bundled_xai_catalog_has_explicit_source_status():
     rows = json.loads(
         (ROOT / "src" / "llmcapa" / "data" / "xai.json").read_text(encoding="utf-8")
     )["models"]
-    assert len(rows) == 16
+    assert len(rows) == 17
     for row in rows:
         assert row["max_output_tokens"] >= 0
         assert row["extra"]["max_output_tokens_status"] in {
