@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from urllib.request import Request, urlopen
 
 ANTHROPIC_COMPUTER_USE_SOURCE = (
     "https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool"
@@ -25,7 +26,11 @@ META_MUSE_SPARK_11_SOURCE = (
 )
 META_COMPUTER_USE_MODELS = frozenset({"muse-spark-1.1", "muse-spark-1.3"})
 
-# These model IDs are explicitly listed in Google's current Computer Use guide.
+# Standing defaults for callers that do not fetch the guide (today
+# only the Vertex updater, which does not refresh its Computer Use
+# data). The Google updater registers the lists parsed from the
+# current guide and deprecations page instead (see
+# register_computer_use_models).
 GOOGLE_COMPUTER_USE_MODELS = frozenset(
     {
         "gemini-4-hydrogen",
@@ -40,49 +45,6 @@ GOOGLE_COMPUTER_USE_SHUTDOWNS = {
     "gemini-2.5-computer-use-preview-10-2025": "2026-07-28",
 }
 
-# Anthropic's current Computer Use documentation lists these models for the
-# computer_toolset_20260801 toolset. Older tool versions have their own exact
-# compatibility lists below.
-ANTHROPIC_TOOLSET_MODELS = frozenset(
-    {
-        "claude-fable-5-2",
-        "claude-mythos-5-2",
-        "claude-fable-5-1",
-        "claude-mythos-5-1",
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-opus-5-5",
-        "claude-opus-5",
-        "claude-sonnet-5-5",
-        "claude-haiku-5-5",
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-    }
-)
-ANTHROPIC_COMPUTER_20251124_MODELS = frozenset(
-    {
-        "claude-fable-5-1",
-        "claude-mythos-5-1",
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-opus-5",
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "claude-opus-4-5",
-    }
-)
-ANTHROPIC_COMPUTER_20250124_MODELS = frozenset(
-    {
-        "claude-sonnet-4-5",
-        "claude-haiku-4-5",
-        "claude-opus-4-1",
-        "claude-sonnet-4",
-        "claude-opus-4",
-    }
-)
 AMAZON_COMPUTER_TOOLSET_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2"})
 AMAZON_COMPUTER_20251124_MODELS = frozenset(
     {
@@ -103,12 +65,155 @@ AMAZON_COMPUTER_20250124_MODELS = frozenset(
         "claude-haiku-4-5",
     }
 )
-ANTHROPIC_COMPUTER_20250124_CURRENT_MODELS = frozenset(
-    {
-        "claude-sonnet-4-5",
-        "claude-haiku-4-5",
+
+
+def _display_model_id(display_name: str) -> str:
+    """Map a documented display name ("Claude Opus 4.8") to its model ID."""
+    name = display_name.strip().removeprefix("Claude ")
+    return "claude-" + name.lower().replace(" ", "-").replace(".", "-")
+
+
+def _parse_display_name_list(cell: str) -> list[str]:
+    names = []
+    for part in re.split(r",|\band\b", cell):
+        part = re.sub(r"\[[^\]]*\]\([^)]*\)", "", part).strip()
+        if part:
+            names.append(part if part.startswith("Claude") else "Claude " + part)
+    return names
+
+
+def parse_anthropic_computer_use_models(markdown: str) -> dict[str, frozenset]:
+    """Derive the per-tool-version Claude model lists from the official page.
+
+    Sources on the page: the Availability table's Claude API row (the
+    computer_toolset_20260801 models), the Earlier tool versions table
+    (computer_20251124 / computer_20250124), and the retirement note
+    under that table (the 20250124 models still current on
+    Anthropic-operated platforms).
+    """
+    availability = re.search(
+        r"\| Available \| Claude API,.*?\|([^|]+)\|", markdown, re.DOTALL
+    )
+    if not availability:
+        raise ValueError("computer use page lacks the Claude API availability row")
+    toolset = frozenset(
+        _display_model_id(name)
+        for name in re.findall(r"\[Claude ([^\]]+)\]\(", availability.group(1))
+    )
+    versions: dict[str, frozenset] = {}
+    for version in ("20251124", "20250124"):
+        row = re.search(rf"\| `computer_{version}` \|[^|]*\|([^|]+)\|", markdown)
+        if not row:
+            raise ValueError(f"computer use page lacks the computer_{version} row")
+        versions[version] = frozenset(
+            _display_model_id(name) for name in _parse_display_name_list(row.group(1))
+        )
+    retired_note = re.search(
+        r"(?m)^(Claude [^\n]+) are retired on \[?Anthropic-operated platforms",
+        markdown,
+    )
+    if not retired_note:
+        raise ValueError("computer use page lacks the retirement note")
+    retired = frozenset(
+        _display_model_id(name)
+        for name in _parse_display_name_list(retired_note.group(1))
+    )
+    current = versions["20250124"] - retired
+    if not toolset or not all(versions.values()) or not current:
+        raise ValueError("computer use page yielded an empty model list")
+    return {
+        "toolset": toolset,
+        "20251124": versions["20251124"],
+        "20250124": versions["20250124"],
+        "20250124_current": current,
     }
-)
+
+
+def _fetch_text(url: str) -> str:
+    request = Request(url, headers={"User-Agent": "llmcapa-catalog-updater"})
+    with urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def fetch_anthropic_computer_use_models(fetcher=None) -> dict[str, frozenset]:
+    fetch = fetcher or _fetch_text
+    return parse_anthropic_computer_use_models(
+        fetch(ANTHROPIC_COMPUTER_USE_SOURCE + ".md")
+    )
+
+
+def parse_google_computer_use_models(markdown: str) -> frozenset:
+    """Model IDs listed under the guide's "Model versions" heading."""
+    section = re.search(
+        r"## Model versions.*?You can use Computer Use with the following "
+        r"models:(.*?)(?=\n## )",
+        markdown,
+        re.DOTALL,
+    )
+    if not section:
+        raise ValueError("computer use guide lacks the Model versions list")
+    models = frozenset(re.findall(r"\(`(gemini-[^`]+)`\)", section.group(1)))
+    if not models:
+        raise ValueError("computer use guide lists no models")
+    return models
+
+
+def parse_google_computer_use_shutdowns(markdown: str) -> dict[str, str]:
+    """Computer Use shutdown dates from the official deprecations page."""
+    shutdowns: dict[str, str] = {}
+    for model_id, date_text in re.findall(
+        r"\*\s*`(gemini-[^`]*computer-use[^`]*)`\s*\*\s*[^*]+\*\s*"
+        r"([A-Z][a-z]+ \d{1,2}, \d{4})\s*\*",
+        markdown,
+    ):
+        shutdowns[model_id] = datetime.strptime(date_text, "%B %d, %Y").strftime(
+            "%Y-%m-%d"
+        )
+    if not shutdowns:
+        raise ValueError("deprecations page lists no computer use shutdowns")
+    return shutdowns
+
+
+# Derived model lists registered by the updater that fetched them.
+# Anthropic-platform lookups require registration (no standing copy is
+# kept); Google lookups fall back to the standing defaults above for
+# callers that do not fetch the guide.
+_REGISTERED_ANTHROPIC_MODELS: dict[str, frozenset] | None = None
+_REGISTERED_GOOGLE_MODELS: frozenset | None = None
+_REGISTERED_GOOGLE_SHUTDOWNS: dict[str, str] | None = None
+
+
+def register_computer_use_models(
+    *,
+    anthropic: dict[str, frozenset] | None = None,
+    google: frozenset | None = None,
+    google_shutdowns: dict[str, str] | None = None,
+) -> None:
+    global _REGISTERED_ANTHROPIC_MODELS
+    global _REGISTERED_GOOGLE_MODELS
+    global _REGISTERED_GOOGLE_SHUTDOWNS
+    if anthropic is not None:
+        _REGISTERED_ANTHROPIC_MODELS = anthropic
+    if google is not None:
+        _REGISTERED_GOOGLE_MODELS = google
+    if google_shutdowns is not None:
+        _REGISTERED_GOOGLE_SHUTDOWNS = google_shutdowns
+
+
+def _anthropic_models() -> dict[str, frozenset]:
+    if _REGISTERED_ANTHROPIC_MODELS is None:
+        raise RuntimeError(
+            "anthropic computer use models are not registered; the updater "
+            "must call fetch_anthropic_computer_use_models() and "
+            "register_computer_use_models() first"
+        )
+    return _REGISTERED_ANTHROPIC_MODELS
+
+
+def google_computer_use_shutdowns() -> dict[str, str]:
+    if _REGISTERED_GOOGLE_SHUTDOWNS is not None:
+        return _REGISTERED_GOOGLE_SHUTDOWNS
+    return GOOGLE_COMPUTER_USE_SHUTDOWNS
 
 
 def _claude_model_id(model_id: str) -> str:
@@ -160,7 +265,12 @@ def google_computer_use_capability(
     model_id: str, provider: str = "google"
 ) -> dict | None:
     """Return documented Gemini Computer Use metadata for a supported model."""
-    if model_id not in GOOGLE_COMPUTER_USE_MODELS:
+    models = (
+        _REGISTERED_GOOGLE_MODELS
+        if _REGISTERED_GOOGLE_MODELS is not None
+        else GOOGLE_COMPUTER_USE_MODELS
+    )
+    if model_id not in models:
         return None
     source = (
         VERTEX_COMPUTER_USE_SOURCE
@@ -189,9 +299,11 @@ def anthropic_computer_use_capability(
     beta tool versions for its other documented model families.
     """
     canonical = _claude_model_id(model_id)
+    if not canonical.startswith("claude-"):
+        return None
     platform = platform.lower().replace("_", "-")
     if platform in {"anthropic", "vertex-ai", "google-cloud"}:
-        if canonical in ANTHROPIC_TOOLSET_MODELS:
+        if canonical in _anthropic_models()["toolset"]:
             return _computer_use_record(
                 provider=platform,
                 model_id=model_id,
@@ -204,7 +316,7 @@ def anthropic_computer_use_capability(
                 enable_zoom=True,
             )
 
-        if canonical in ANTHROPIC_COMPUTER_20251124_MODELS:
+        if canonical in _anthropic_models()["20251124"]:
             version = "20251124"
             return _computer_use_record(
                 provider=platform,
@@ -219,9 +331,9 @@ def anthropic_computer_use_capability(
                 environments=("desktop",),
                 enable_zoom=True,
             )
-        if canonical in ANTHROPIC_COMPUTER_20250124_CURRENT_MODELS or (
+        if canonical in _anthropic_models()["20250124_current"] or (
             platform in {"vertex-ai", "google-cloud"}
-            and canonical in ANTHROPIC_COMPUTER_20250124_MODELS
+            and canonical in _anthropic_models()["20250124"]
         ):
             version = "20250124"
             return _computer_use_record(
@@ -280,9 +392,9 @@ def anthropic_computer_use_capability(
         )
 
     if platform in {"azure-foundry", "microsoft-foundry"}:
-        if canonical in ANTHROPIC_COMPUTER_20251124_MODELS:
+        if canonical in _anthropic_models()["20251124"]:
             version = "20251124"
-        elif canonical in ANTHROPIC_COMPUTER_20250124_CURRENT_MODELS:
+        elif canonical in _anthropic_models()["20250124_current"]:
             version = "20250124"
         else:
             return None

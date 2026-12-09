@@ -23,8 +23,12 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 from _computer_use_metadata import (
-    GOOGLE_COMPUTER_USE_SHUTDOWNS,
+    GOOGLE_COMPUTER_USE_SOURCE,
     google_computer_use_capability,
+    google_computer_use_shutdowns,
+    parse_google_computer_use_models,
+    parse_google_computer_use_shutdowns,
+    register_computer_use_models,
 )
 
 WORKDIR = Path(__file__).resolve().parents[1]
@@ -35,6 +39,7 @@ INSTALLED = (
 SOURCE = "https://ai.google.dev/gemini-api/docs/pricing"
 MODEL_DETAILS_SOURCE = "https://ai.google.dev/gemini-api/docs/models"
 VIDEO_UNDERSTANDING_SOURCE = "https://ai.google.dev/gemini-api/docs/video-understanding"
+DEPRECATIONS_SOURCE = "https://ai.google.dev/gemini-api/docs/deprecations"
 MODEL_INDEX_SOURCE = "https://aistudio.google.com/docs/models"
 PRICING_SOURCE = "https://aistudio.google.com/docs/pricing"
 # The Gemini 4 text models whose pages carry the family modality
@@ -1347,10 +1352,10 @@ def reconcile_computer_use(models: list[dict]) -> None:
         capability = google_computer_use_capability(model_id, "google")
         if capability is not None:
             model["computer_use"] = capability
-        elif model_id in GOOGLE_COMPUTER_USE_SHUTDOWNS:
+        elif model_id in google_computer_use_shutdowns():
             model["deprecated"] = True
             extra = model.get("extra") or {}
-            extra["computer_use_shutdown_date"] = GOOGLE_COMPUTER_USE_SHUTDOWNS[
+            extra["computer_use_shutdown_date"] = google_computer_use_shutdowns()[
                 model_id
             ]
             extra["computer_use_source_url"] = (
@@ -1573,6 +1578,26 @@ def main() -> None:
         )
         apply_google_gemini_live_video_metadata(model)
 
+    try:
+        register_computer_use_models(
+            google=parse_google_computer_use_models(
+                google_docs_markdown(fetch(GOOGLE_COMPUTER_USE_SOURCE))
+            ),
+            google_shutdowns=parse_google_computer_use_shutdowns(
+                google_docs_markdown(fetch(DEPRECATIONS_SOURCE))
+            ),
+        )
+    except (OSError, ValueError) as exc:
+        # The guide could not be read: keep the membership the catalog
+        # already records instead of reconciling against a stale list.
+        print(f"computer use guide unavailable ({exc}); keeping current models")
+        register_computer_use_models(
+            google=frozenset(
+                model["model_id"]
+                for model in models
+                if (model.get("computer_use") or {}).get("provider") == "google"
+            )
+        )
     reconcile_computer_use(models)
 
     for model in models:

@@ -122,6 +122,18 @@ def test_anthropic_refresh_repairs_stale_52_records_and_adds_computer_use(
     monkeypatch.setattr(_update_anthropic, "fetch_compaction_support", dict)
     monkeypatch.setattr(
         _update_anthropic,
+        "fetch_anthropic_computer_use_models",
+        lambda: {
+            "toolset": frozenset(
+                {"claude-fable-5-2", "claude-mythos-5-2", "claude-haiku-5-5"}
+            ),
+            "20251124": frozenset(),
+            "20250124": frozenset(),
+            "20250124_current": frozenset(),
+        },
+    )
+    monkeypatch.setattr(
+        _update_anthropic,
         "discover_pricing",
         lambda _: [
             {

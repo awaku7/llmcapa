@@ -20,6 +20,19 @@ def _script_module(name: str):
 
 def test_google_computer_use_metadata_uses_current_official_list():
     metadata = _script_module("_computer_use_metadata")
+    metadata.register_computer_use_models(
+        google=frozenset(
+            {
+                "gemini-4-carbon",
+                "gemini-4-argon",
+                "gemini-4-neon",
+                "gemini-4-hydrogen",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3-flash-preview",
+            }
+        )
+    )
     supported = metadata.google_computer_use_capability("gemini-3.8-flash")
     assert supported is not None
     assert supported["provider"] == "google"
@@ -38,6 +51,11 @@ def test_google_computer_use_metadata_uses_current_official_list():
 
 
 def test_google_shutdown_and_stale_computer_use_reconcile():
+    metadata = _script_module("_computer_use_metadata")
+    metadata.register_computer_use_models(
+        google=frozenset({"gemini-3.8-flash"}),
+        google_shutdowns={"gemini-2.5-computer-use-preview-10-2025": "2026-07-28"},
+    )
     updater = _script_module("_update_google")
     stale_source = "https://ai.google.dev/gemini-api/docs/generate-content/computer-use"
     models = [
@@ -163,7 +181,57 @@ Multimodal models
     assert research["extra"]["spec_status"] == "pricing_only"
 
 
+def _register_anthropic_fixture_models(metadata) -> None:
+    """Register fixture Anthropic model lists for capability-shape tests."""
+    metadata.register_computer_use_models(
+        anthropic={
+            "toolset": frozenset(
+                {
+                    "claude-fable-5-2",
+                    "claude-mythos-5-2",
+                    "claude-fable-5-1",
+                    "claude-mythos-5-1",
+                    "claude-fable-5",
+                    "claude-mythos-5",
+                    "claude-opus-5-5",
+                    "claude-opus-5",
+                    "claude-sonnet-5-5",
+                    "claude-sonnet-5",
+                    "claude-haiku-5-5",
+                    "claude-opus-4-8",
+                }
+            ),
+            "20251124": frozenset(
+                {
+                    "claude-fable-5-1",
+                    "claude-mythos-5-1",
+                    "claude-fable-5",
+                    "claude-mythos-5",
+                    "claude-opus-5",
+                    "claude-sonnet-5",
+                    "claude-opus-4-8",
+                    "claude-opus-4-7",
+                    "claude-opus-4-6",
+                    "claude-sonnet-4-6",
+                    "claude-opus-4-5",
+                }
+            ),
+            "20250124": frozenset(
+                {
+                    "claude-sonnet-4-5",
+                    "claude-haiku-4-5",
+                    "claude-opus-4-1",
+                    "claude-sonnet-4",
+                    "claude-opus-4",
+                }
+            ),
+            "20250124_current": frozenset({"claude-sonnet-4-5", "claude-haiku-4-5"}),
+        }
+    )
+
+
 def test_anthropic_tool_versions_are_platform_specific():
+    _register_anthropic_fixture_models(_script_module("_computer_use_metadata"))
     metadata = _script_module("_computer_use_metadata")
     current = metadata.anthropic_computer_use_capability("claude-opus-5-5", "anthropic")
     assert current is not None
@@ -202,6 +270,7 @@ def test_anthropic_tool_versions_are_platform_specific():
 
 
 def test_anthropic_52_uses_latest_computer_toolsets_on_documented_platforms():
+    _register_anthropic_fixture_models(_script_module("_computer_use_metadata"))
     metadata = _script_module("_computer_use_metadata")
     for model_id, family in (
         ("claude-fable-5-2", "fable"),
@@ -266,6 +335,7 @@ def test_openrouter_refresh_preserves_curated_computer_use_and_decision():
 
 
 def test_azure_foundry_builder_preserves_and_detects_computer_use(monkeypatch):
+    _register_anthropic_fixture_models(_script_module("_computer_use_metadata"))
     updater = _script_module("_update_azure_foundry")
     capability = {"supported": True, "provider": "custom-harness"}
     monkeypatch.setattr(

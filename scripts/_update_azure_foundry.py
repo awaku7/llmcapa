@@ -34,7 +34,11 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from _computer_use_metadata import anthropic_computer_use_capability
+from _computer_use_metadata import (
+    anthropic_computer_use_capability,
+    fetch_anthropic_computer_use_models,
+    register_computer_use_models,
+)
 
 WORKDIR = Path(__file__).resolve().parents[1]
 OUT = WORKDIR / "src" / "llmcapa" / "data" / "azure_foundry.json"
@@ -1592,6 +1596,8 @@ def main() -> None:
             "fresh Azure OpenAI pricing tables were not found; refusing to use "
             "the stale manual AOAI extract"
         )
+
+    register_computer_use_models(anthropic=fetch_anthropic_computer_use_models())
 
     global _PREV_LIMITS
     if OUT.exists():

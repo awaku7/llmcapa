@@ -91,6 +91,14 @@ def test_other_models_keep_flat_cost_estimates_and_old_thinking():
 
 
 def test_haiku_55_computer_use_is_platform_scoped():
+    _computer_use_metadata.register_computer_use_models(
+        anthropic={
+            "toolset": frozenset({"claude-haiku-5-5"}),
+            "20251124": frozenset(),
+            "20250124": frozenset({"claude-haiku-4-5", "claude-sonnet-4-5"}),
+            "20250124_current": frozenset({"claude-haiku-4-5", "claude-sonnet-4-5"}),
+        }
+    )
     current = _computer_use_metadata.anthropic_computer_use_capability(
         "claude-haiku-5-5", "anthropic"
     )
@@ -153,6 +161,18 @@ def test_anthropic_refresh_reconciles_stale_haiku_55_data(monkeypatch, tmp_path)
         lambda: {"claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"]},
     )
     monkeypatch.setattr(_update_anthropic, "fetch_compaction_support", dict)
+    monkeypatch.setattr(
+        _update_anthropic,
+        "fetch_anthropic_computer_use_models",
+        lambda: {
+            "toolset": frozenset(
+                {"claude-fable-5-2", "claude-mythos-5-2", "claude-haiku-5-5"}
+            ),
+            "20251124": frozenset(),
+            "20250124": frozenset(),
+            "20250124_current": frozenset(),
+        },
+    )
     monkeypatch.setattr(_update_anthropic, "discover_pricing", lambda _: [row])
 
     refreshed = _update_anthropic.build()
