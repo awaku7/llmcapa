@@ -43,10 +43,6 @@ VOICE_MODELS = json.loads(
     (WORKDIR / "scripts" / "metadata" / "voice_models.json").read_text(encoding="utf-8")
 )
 
-# Legacy models retained as deprecated (no longer on primary docs table)
-LEGACY = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "xai_legacy.json").read_text(encoding="utf-8")
-)
 MODEL_PAGE = "https://docs.x.ai/developers/models/{model_id}.md"
 REASONING_PAGE = "https://docs.x.ai/developers/model-capabilities/text/reasoning.md"
 MODELS_OVERVIEW = SOURCE + ".md"
@@ -416,47 +412,6 @@ def specialty_row(
     return row
 
 
-def legacy_row(spec: dict, *, previous: dict | None = None) -> dict:
-    limit, status, source = _output_limit(
-        spec["model_id"], spec.get("max_output_tokens"), previous
-    )
-    extra = {
-        "note": "legacy; not listed on current docs.x.ai models primary table",
-        "source": "retained from prior catalog",
-        "max_output_tokens_status": status,
-    }
-    if source:
-        extra["max_output_tokens_source"] = source
-    return {
-        "provider": "xai",
-        "model_id": spec["model_id"],
-        "display_name": spec["display_name"],
-        "context_window": spec["context_window"],
-        "max_output_tokens": limit,
-        "input_modalities": spec["input_modalities"],
-        "output_modalities": spec["output_modalities"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_streaming": True,
-        "supports_vision": spec["supports_vision"],
-        "supports_reasoning": spec["supports_reasoning"],
-        "supports_chat_completion": True,
-        "supports_responses_api": False,
-        "supports_reasoning_effort": spec["supports_reasoning_effort"],
-        "supports_thinking_budget": False,
-        "supports_anthropic_api": False,
-        "supports_google_api": False,
-        "supports_fim": False,
-        "tokenizer_name": "",
-        "knowledge_cutoff": None,
-        "deprecated": True,
-        "aliases": list(spec["aliases"]),
-        "license_type": "api",
-        "pricing": dict(spec["pricing"]),
-        "extra": extra,
-    }
-
-
 LISTMODELS_FALLBACK = False
 
 
@@ -563,8 +518,6 @@ def build() -> list[dict]:
         models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
     for spec in VOICE_MODELS:
         models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
-    for spec in LEGACY:
-        models.append(legacy_row(spec, previous=previous.get(spec["model_id"])))
     apply_server_compaction(models)
     return models
 
