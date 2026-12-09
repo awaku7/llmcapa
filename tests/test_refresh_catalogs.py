@@ -1228,6 +1228,31 @@ def test_drop_retired_gateway_models_resolves_maker_aliases():
     ]
 
 
+def test_drop_retired_gateway_models_resolves_variant_canonical_slug():
+    catalog = {
+        "models": [
+            {
+                "model_id": "mistralai/codestral-2508:batch",
+                "extra": {"canonical_slug": "mistralai/codestral-2508"},
+            },
+            {
+                "model_id": "openai/gpt-5-mini:batch",
+                "extra": {"canonical_slug": "openai/gpt-5-mini-2025-08-07"},
+            },
+            {
+                "model_id": "openai/gpt-4o:batch",
+                "extra": {"canonical_slug": "openai/gpt-4o"},
+            },
+        ]
+    }
+    retired = {"mistral": ["codestral-2508"], "openai": ["gpt-4o", "gpt-5-mini"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "mistralai/codestral-2508:batch",
+        "openai/gpt-4o:batch",
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == ["openai/gpt-5-mini:batch"]
+
+
 def test_drop_retired_gateway_models_amazon_uses_anthropic_counterpart():
     catalog = {
         "models": [

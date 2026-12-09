@@ -236,8 +236,28 @@ def drop_retired_gateway_models(
 
         def is_retired(row: dict[str, Any]) -> bool:
             maker, sep, model_id = row["model_id"].partition("/")
+            if not sep:
+                return False
             maker = GATEWAY_MAKER_ALIASES.get(maker, maker)
-            return bool(sep) and model_id in retired.get(maker, [])
+            retired_ids = retired.get(maker, [])
+            if model_id in retired_ids:
+                return True
+            # Variant rows (e.g. OpenRouter's ":batch") carry the model
+            # they actually serve in extra.canonical_slug; a variant of
+            # a retired model is retired too. The reverse does not hold:
+            # a variant whose canonical model is a live dated snapshot
+            # stays, even when a bare alias id was retired.
+            extra = row.get("extra")
+            slug = extra.get("canonical_slug") if isinstance(extra, dict) else None
+            if isinstance(slug, str):
+                slug_maker, slug_sep, slug_id = slug.partition("/")
+                if (
+                    slug_sep
+                    and GATEWAY_MAKER_ALIASES.get(slug_maker, slug_maker) == maker
+                    and slug_id in retired_ids
+                ):
+                    return True
+            return False
 
     elif provider == "amazon":
         anthropic_retired = set(retired.get("anthropic", []))
