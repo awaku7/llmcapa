@@ -1500,9 +1500,16 @@ def main() -> None:
         model["reasoning_effort_values"] = None
         model["supports_thinking_budget"] = tmpl.get("supports_thinking_budget", False)
         model["thinking_budget_values"] = tmpl.get("thinking_budget_values")
-        model["supports_thinking_level"] = tmpl.get("supports_thinking_level", False)
-        model["thinking_level_values"] = tmpl.get("thinking_level_values")
-        model["thinking_control"] = tmpl.get("thinking_control")
+        # Gemini 4 thinking levels are derived from each model's own page
+        # (apply_model_metadata below) and the template no longer carries
+        # them; resetting them here would erase the stored values whenever
+        # a detail page cannot be read on this run.
+        if model["model_id"] not in GOOGLE_GEMINI_4_MODEL_IDS:
+            model["supports_thinking_level"] = tmpl.get(
+                "supports_thinking_level", False
+            )
+            model["thinking_level_values"] = tmpl.get("thinking_level_values")
+            model["thinking_control"] = tmpl.get("thinking_control")
 
     # Reapply page-derived values after templates so newly parsed model
     # controls are retained on subsequent refreshes too.

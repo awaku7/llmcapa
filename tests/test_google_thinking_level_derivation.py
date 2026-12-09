@@ -1,5 +1,6 @@
 """Gemini 4 thinking levels are parsed from each page's Thinking badge."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -56,3 +57,42 @@ def test_badge_applies_only_to_gemini_4_roster():
         _page("gemini-3.7-flash", badge), "gemini-3.7-flash"
     )
     assert "thinking_level_values" not in (other or {})
+
+
+def test_refresh_preserves_gemini4_levels_when_pages_unreadable(monkeypatch, tmp_path):
+    """A run whose model-page fetches all fail must not erase the stored
+    Gemini 4 thinking levels (Codex P2 on PR #70)."""
+    import copy as _copy
+
+    import _update_google as updater
+
+    data_path = SCRIPTS.parent / "src" / "llmcapa" / "data" / "google.json"
+    catalog = json.loads(data_path.read_text(encoding="utf-8"))
+    argon = next(
+        row for row in catalog["models"] if row["model_id"] == "gemini-4-argon"
+    )
+    out = tmp_path / "google.json"
+    out.write_text(json.dumps({"models": [_copy.deepcopy(argon)]}), encoding="utf-8")
+
+    monkeypatch.setattr(updater, "OUT", out)
+    # main() copies OUT over INSTALLED afterwards; keep that copy in tmp too.
+    monkeypatch.setattr(updater, "INSTALLED", tmp_path / "installed.json")
+    monkeypatch.setattr(updater, "fetch", lambda url: "")
+    monkeypatch.setattr(
+        updater, "discover_decision_model", lambda html: _copy.deepcopy(argon)
+    )
+    monkeypatch.setattr(updater, "discover_prices", lambda html: {})
+    monkeypatch.setattr(updater, "discover_modality_pricing", lambda html: {})
+    monkeypatch.setattr(updater, "discover_model_specs", lambda prices: {})
+    monkeypatch.setattr(updater, "discover_metadata", lambda html: ({}, {}))
+    monkeypatch.setattr(updater, "discover_audio_specs", lambda models: {})
+    monkeypatch.setattr(updater, "fetch_supported_video_mime_types", lambda: None)
+    monkeypatch.setattr(updater, "fetch_tool_search_models", lambda: set())
+    monkeypatch.setattr(updater, "fetch_interactions_api_models", lambda: set())
+
+    updater.main()
+
+    refreshed = json.loads(out.read_text(encoding="utf-8"))["models"][0]
+    assert refreshed["supports_thinking_level"] is True
+    assert refreshed["thinking_level_values"] == ["low", "medium", "high"]
+    assert refreshed["thinking_control"]["kind"] == "level"
