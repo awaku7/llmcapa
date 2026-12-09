@@ -481,7 +481,9 @@ def test_google_gemini4_modalities_match_official_model_pages():
     for model_id, thinking_levels in expected_levels.items():
         template = updater.template_for(model_id)
         row = rows[model_id]
-        assert template["thinking_level_values"] == thinking_levels
+        # Level values are parsed from each page's Thinking badge;
+        # the template no longer carries them.
+        assert template["thinking_level_values"] is None
         assert set(row["input_modalities"]) == {
             "text",
             "image",

@@ -243,9 +243,7 @@ def test_live_api_badge_populates_realtime_support_for_discovered_model():
     assert metadata["supports_thinking_level"] is True
     assert metadata["thinking_level_values"] == ["minimal", "low", "medium", "high"]
 
-    model = updater.base_model(
-        model_id, updater.template_for(model_id), (0.75, 4.5, 0)
-    )
+    model = updater.base_model(model_id, updater.template_for(model_id), (0.75, 4.5, 0))
     metadata["source_url"] = "https://ai.google.dev/gemini-api/docs/models/example"
     updater.apply_model_metadata(model, metadata)
     assert model["supports_realtime"] is True
@@ -362,6 +360,7 @@ def test_gemini_4_hydrogen_metadata_matches_official_model_page():
     ]
     assert template["supports_vision"] is True
     assert template["supports_reasoning"] is True
-    assert template["thinking_level_values"] == ["low", "medium", "high", "xhigh"]
+    # Level values come from the page's Thinking badge, not the template.
+    assert template["thinking_level_values"] is None
     assert template["max_output_tokens"] == 65_536
     assert template["extra"]["long_decode_max_output_tokens"] == 1_048_576
