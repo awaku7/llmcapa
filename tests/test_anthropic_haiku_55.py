@@ -210,58 +210,6 @@ def test_haiku_55_template_can_be_reconciled_without_previous_snapshot():
     assert model["aliases"] == ["anthropic/claude-haiku-5-5"]
 
 
-def test_legacy_postprocessor_preserves_haiku_55_tiers_and_thinking():
-    prices = json.loads(
-        (ROOT / "scripts" / "metadata" / "anthro_prices.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    models = [
-        {
-            "model_id": "claude-haiku-5-5",
-            "context_window": 200_000,
-            "max_output_tokens": 64_000,
-            "pricing": {"input_per_1m": 0.10, "output_per_1m": 0.50},
-            "supports_thinking_budget": True,
-            "thinking_budget_values": {"min": 1024, "max": 64_000},
-            "aliases": ["existing-custom-alias"],
-            "extra": {"curated_note": "preserve"},
-        },
-        {
-            "model_id": "claude-haiku-4-5",
-            "pricing": {"input_per_1m": 99, "output_per_1m": 99},
-        },
-        {"model_id": "not-in-price-snapshot", "pricing": {"input_per_1m": 7}},
-    ]
-
-    assert _update_anthropic.apply_legacy_price_snapshot(models, prices) == 2
-
-    haiku = models[0]
-    assert haiku["pricing"]["prompt_length_threshold_tokens"] == 100_000
-    assert haiku["pricing"]["long_input_per_1m"] == 0.50
-    assert haiku["pricing"]["long_output_per_1m"] == 2.50
-    assert haiku["supports_thinking_budget"] is False
-    assert "thinking_budget_values" not in haiku
-    assert haiku["supports_reasoning_effort"] is True
-    assert haiku["thinking_control"]["parameter"] == "output_config.effort"
-    assert haiku["context_window"] == 1_000_000
-    assert haiku["max_output_tokens"] == 128_000
-    assert haiku["extra"]["curated_note"] == "preserve"
-    assert haiku["aliases"] == [
-        "existing-custom-alias",
-        "anthropic/claude-haiku-5-5",
-    ]
-
-    legacy = models[1]
-    assert legacy["pricing"] == {
-        "input_per_1m": 1.0,
-        "output_per_1m": 5.0,
-        "currency": "USD",
-    }
-    assert legacy["supports_thinking_budget"] is True
-    assert models[2]["pricing"] == {"input_per_1m": 7}
-
-
 def test_prefixed_haiku_55_alias_resolves_in_bundled_catalog(monkeypatch):
     registry = llmcapa.Registry()
     cap = registry.get("anthropic/claude-haiku-5-5", "anthropic")

@@ -9,32 +9,12 @@ from pathlib import Path
 from _audio_capability_postprocess import apply as apply_audio_capabilities
 from _image_capability_postprocess import apply as apply_image_capabilities
 from _structured_capability_postprocess import apply as apply_structured_capabilities
-from _update_anthropic import apply_legacy_price_snapshot
 from _video_capability_postprocess import apply as apply_video_capabilities
 
 DATA = r"F:\KAIHATSU\llmcapa\src\llmcapa\data"
 INSTALLED = r"F:\Python314\Lib\site-packages\llmcapa\data"
 
 today = datetime.now(timezone.utc).date().strftime("%Y-%m-%d")
-
-# ── 1. Update anthropic.json with official pricing ──
-anthro_path = os.path.join(DATA, "anthropic.json")
-with open(anthro_path, encoding="utf-8") as f:
-    anthro = json.load(f)
-
-ANTHRO_PRICES = json.loads(
-    (Path(__file__).parent / "metadata" / "anthro_prices.json").read_text(
-        encoding="utf-8"
-    )
-)
-
-anthro_count = apply_legacy_price_snapshot(anthro["models"], ANTHRO_PRICES)
-
-with open(anthro_path, "w", encoding="utf-8") as f:
-    json.dump(anthro, f, ensure_ascii=False, indent=2)
-print(
-    f"anthropic.json: {anthro_count} models updated with official pricing", flush=True
-)
 
 # ── 3. Fix FIM flags for all non-Ollama providers ──
 FIM_PATTERNS = [

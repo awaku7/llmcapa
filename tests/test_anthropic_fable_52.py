@@ -66,27 +66,6 @@ def test_anthropic_52_templates_use_official_model_specs(
         assert model["extra"]["availability"] == availability
 
 
-def test_legacy_price_snapshot_cannot_overwrite_52_model_specs() -> None:
-    model = {
-        "model_id": "claude-fable-5-2",
-        "context_window": 200_000,
-        "max_output_tokens": 64_000,
-        "supports_thinking_budget": True,
-        "thinking_budget_values": {"min": 1024, "max": 64_000},
-    }
-
-    updated = _update_anthropic.apply_legacy_price_snapshot(
-        [model], {"claude-fable-5-2": (8.0, 40.0, 200_000, 64_000)}
-    )
-
-    assert updated == 1
-    assert model["context_window"] == 1_000_000
-    assert model["max_output_tokens"] == 128_000
-    assert model["supports_thinking_budget"] is False
-    assert "thinking_budget_values" not in model
-    assert model["thinking_control"]["default"] == "high"
-
-
 def test_anthropic_refresh_repairs_stale_52_records_and_adds_computer_use(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

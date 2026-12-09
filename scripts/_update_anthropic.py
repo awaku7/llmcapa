@@ -668,33 +668,6 @@ def _reconcile_fable_52(model: dict) -> None:
     model["extra"] = extra
 
 
-def apply_legacy_price_snapshot(models: list[dict], prices: dict) -> int:
-    """Apply legacy price snapshots without erasing model-specific metadata."""
-    updated = 0
-    for model in models:
-        model_id = model.get("model_id")
-        if model_id not in prices:
-            continue
-        inp, out, context, max_output = prices[model_id]
-        if model_id == "claude-haiku-5-5":
-            # Flat legacy rates must not replace Haiku 5.5's tiered pricing.
-            _reconcile_haiku_55(model)
-        else:
-            model["pricing"] = {
-                "input_per_1m": inp,
-                "output_per_1m": out,
-                "currency": "USD",
-            }
-            model["supports_thinking_budget"] = True
-        model["context_window"] = context
-        model["max_output_tokens"] = max_output
-        model["supports_anthropic_api"] = True
-        model["supports_responses_api"] = False
-        _reconcile_fable_52(model)
-        updated += 1
-    return updated
-
-
 def build() -> list[dict]:
     """Refresh from Anthropic's live pricing table, retaining existing metadata."""
     discovered = discover_pricing(fetch(SOURCE_PRICING))
