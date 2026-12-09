@@ -200,9 +200,10 @@ def parse_google_computer_use_shutdowns(markdown: str) -> dict[str, str]:
         r"([A-Z][a-z]+ \d{1,2}, \d{4})\s*\*",
         markdown,
     ):
-        shutdowns[model_id] = datetime.strptime(date_text, "%B %d, %Y").strftime(
-            "%Y-%m-%d"
+        parsed_date = datetime.strptime(date_text, "%B %d, %Y").replace(
+            tzinfo=timezone.utc
         )
+        shutdowns[model_id] = parsed_date.strftime("%Y-%m-%d")
     if not shutdowns:
         raise ValueError("deprecations page lists no computer use shutdowns")
     return shutdowns

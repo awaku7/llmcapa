@@ -250,9 +250,7 @@ def _parse_chat_page(text: str) -> dict:
     vision_models = [
         model_id
         for model_id in reference["models"]
-        if re.search(
-            rf"{re.escape(model_id)}[（(]画像入力に対応", text
-        )
+        if re.search(rf"{re.escape(model_id)}[（(]画像入力に対応", text)
     ]
     return {
         **reference,
@@ -379,8 +377,7 @@ def _parse_rerank_page(text: str) -> dict:
 
 def _languages(text: str, label: str) -> list[str]:
     match = re.search(
-        label
-        + r"の文章の言語を指定します。\s*"
+        label + r"の文章の言語を指定します。\s*"
         r"([a-z]{2})\s*（[^）]*）\s*または\s*([a-z]{2})\s*（",
         text,
     )
