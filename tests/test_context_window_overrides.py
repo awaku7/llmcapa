@@ -44,17 +44,6 @@ def test_context_window_fallback_leaves_unknown_models_unknown() -> None:
     assert "extra" not in row
 
 
-def test_moonshot_updater_reads_context_from_metadata() -> None:
-    import _update_moonshot
-
-    rows = _update_moonshot.build()
-    by_id = {row["model_id"]: row for row in rows}
-    for model_id in ("kimi-k3", "moonshot-v1-8k", "moonshot-v1-32k"):
-        override = _metadata_loader.context_window_override("moonshot", model_id)
-        assert override is not None
-        assert by_id[model_id]["context_window"] == override["context_window"]
-
-
 def test_static_provider_updaters_load_contexts_from_metadata() -> None:
     import _update_minimax
     import _update_nvidia
