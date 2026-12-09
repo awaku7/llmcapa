@@ -134,9 +134,7 @@ def test_google_catalog_follows_the_current_guide():
 def test_google_reconcile_clears_stale_guide_blocks_for_any_generation():
     import _update_google
 
-    guide_url = (
-        "https://ai.google.dev/gemini-api/docs/generate-content/computer-use"
-    )
+    guide_url = "https://ai.google.dev/gemini-api/docs/generate-content/computer-use"
     previous_models = metadata._REGISTERED_GOOGLE_MODELS
     previous_shutdowns = metadata._REGISTERED_GOOGLE_SHUTDOWNS
     metadata.register_computer_use_models(
