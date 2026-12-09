@@ -230,8 +230,32 @@ def _register_anthropic_fixture_models(metadata) -> None:
     )
 
 
+def _register_amazon_fixture_models(metadata) -> None:
+    """Register fixture Bedrock model lists for capability-shape tests."""
+    metadata.register_computer_use_models(
+        amazon={
+            "toolset": frozenset({"claude-fable-5-2", "claude-mythos-5-2"}),
+            "20251124": frozenset(
+                {
+                    "claude-opus-5-5",
+                    "claude-sonnet-5-5",
+                    "claude-opus-5",
+                    "claude-sonnet-5",
+                    "claude-opus-4-8",
+                    "claude-opus-4-7",
+                    "claude-opus-4-6",
+                    "claude-sonnet-4-6",
+                    "claude-opus-4-5",
+                }
+            ),
+            "20250124": frozenset({"claude-sonnet-4-5", "claude-haiku-4-5"}),
+        }
+    )
+
+
 def test_anthropic_tool_versions_are_platform_specific():
     _register_anthropic_fixture_models(_script_module("_computer_use_metadata"))
+    _register_amazon_fixture_models(_script_module("_computer_use_metadata"))
     metadata = _script_module("_computer_use_metadata")
     current = metadata.anthropic_computer_use_capability("claude-opus-5-5", "anthropic")
     assert current is not None
@@ -271,6 +295,7 @@ def test_anthropic_tool_versions_are_platform_specific():
 
 def test_anthropic_52_uses_latest_computer_toolsets_on_documented_platforms():
     _register_anthropic_fixture_models(_script_module("_computer_use_metadata"))
+    _register_amazon_fixture_models(_script_module("_computer_use_metadata"))
     metadata = _script_module("_computer_use_metadata")
     for model_id, family in (
         ("claude-fable-5-2", "fable"),
@@ -287,9 +312,7 @@ def test_anthropic_52_uses_latest_computer_toolsets_on_documented_platforms():
         assert bedrock["provider"] == "amazon"
         assert bedrock["api_type"] == "bedrock-runtime"
         assert bedrock["tool_type"] == "computer_toolset_20260801"
-        assert bedrock["source_url"].endswith(
-            f"model-card-anthropic-claude-{family}-5-2.html"
-        )
+        assert bedrock["source_url"].endswith("computer-use.html")
 
 
 def test_openrouter_refresh_preserves_curated_computer_use_and_decision():
