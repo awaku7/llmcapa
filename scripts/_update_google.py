@@ -37,24 +37,18 @@ MODEL_DETAILS_SOURCE = "https://ai.google.dev/gemini-api/docs/models"
 VIDEO_UNDERSTANDING_SOURCE = "https://ai.google.dev/gemini-api/docs/video-understanding"
 MODEL_INDEX_SOURCE = "https://aistudio.google.com/docs/models"
 PRICING_SOURCE = "https://aistudio.google.com/docs/pricing"
-GOOGLE_GEMINI_4_MODEL_SPECS = {
-    "gemini-4-argon": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-4-argon",
-        "thinking_level_values": ["low", "medium", "high"],
-    },
-    "gemini-4-carbon": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon",
-        "thinking_level_values": ["low", "medium", "high"],
-    },
-    "gemini-4-hydrogen": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen",
-        "thinking_level_values": ["low", "medium", "high", "xhigh"],
-    },
-    "gemini-4-neon": {
-        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-4-neon",
-        "thinking_level_values": ["low", "medium", "high", "xhigh"],
-    },
-}
+# The Gemini 4 text models whose pages carry the family modality
+# matrix. Their thinking level values are parsed from each page's
+# Thinking badge (see parse_thinking_level_badge); the live and
+# translate variants are handled by their own applies and stay out.
+GOOGLE_GEMINI_4_MODEL_IDS = frozenset(
+    {
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    }
+)
 
 GOOGLE_GEMINI_LIVE_VIDEO_SPECS = {
     "gemini-3.8-live": {
@@ -127,7 +121,9 @@ def _markdown_model_sections(markdown: str):
         re.finditer(r'(?m)^##\s+.*?\{%\s*id="(gemini-[^"]+)"\s*%\}', markdown)
     )
     for index, heading in enumerate(headings):
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        end = (
+            headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+        )
         yield heading.group(1), markdown[heading.start() : end]
 
 
@@ -173,9 +169,8 @@ def discover_prices(
             )
             if standard_tab:
                 price_source = standard_tab.group(1)
-            elif (
-                "{% tabs" not in section
-                and re.search(r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE)
+            elif "{% tabs" not in section and re.search(
+                r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE
             ):
                 # Some official products publish a single pricing table
                 # directly instead of using tier tabs.
@@ -243,9 +238,8 @@ def discover_modality_pricing(
         )
         if standard_tab:
             price_source = standard_tab.group(1)
-        elif (
-            "{% tabs" not in section
-            and re.search(r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE)
+        elif "{% tabs" not in section and re.search(
+            r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE
         ):
             price_source = section
         else:
@@ -367,6 +361,18 @@ def parse_model_metadata(
             "values": thinking_levels,
             **({"default": default} if default_level else {}),
         }
+    elif expected_model_id in GOOGLE_GEMINI_4_MODEL_IDS:
+        # The Gemini 4 pages state their levels only in the Thinking
+        # badge label, not in the prose the expressions above read.
+        badge_levels = parse_thinking_level_badge(markdown)
+        if badge_levels:
+            metadata["supports_thinking_level"] = True
+            metadata["thinking_level_values"] = badge_levels
+            metadata["thinking_control"] = {
+                "kind": "level",
+                "parameter": "thinking_level",
+                "values": badge_levels,
+            }
     return metadata or None
 
 
@@ -579,6 +585,37 @@ def _markdown_sections(markdown: str) -> list[tuple[str, str]]:
         )
         sections.append((heading.group(1), markdown[heading.start() : end]))
     return sections
+
+
+THINKING_LEVEL_NAMES = frozenset({"minimal", "low", "medium", "high", "xhigh"})
+
+
+def parse_thinking_level_badge(markdown: str) -> list[str] | None:
+    """Read the level list from a model page's Thinking badge label.
+
+    Gemini 4 pages state the values only in the badge label, e.g.
+    ``{% badge label=Supported (low, medium, high) type="supported" /%}``.
+    Labels that are not a plain level list ("configurable",
+    "interleaved reasoning", ...) yield None.
+    """
+    section = re.search(
+        r"\*\*Thinking\*\*(.*?)(?=\{%\s*/section\s*%\})",
+        markdown,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if not section:
+        return None
+    badge = re.search(
+        r'{%\s*badge\s+label=Supported \(([^)]*)\)\s+type="supported"\s*/%}',
+        section.group(1),
+        re.IGNORECASE,
+    )
+    if not badge:
+        return None
+    values = [value.strip().lower() for value in badge.group(1).split(",")]
+    if not values or any(value not in THINKING_LEVEL_NAMES for value in values):
+        return None
+    return values
 
 
 def _documented_capability(markdown: str, name: str) -> bool | None:
@@ -875,7 +912,7 @@ def discover_decision_model(pricing_html: str) -> dict:
 def template_for(model_id: str) -> dict:
     """Build conservative metadata for a newly documented Gemini model."""
     display = model_id.replace("-", " ").title()
-    gemini_4_spec = GOOGLE_GEMINI_4_MODEL_SPECS.get(model_id)
+    gemini_4_spec = model_id if model_id in GOOGLE_GEMINI_4_MODEL_IDS else None
     # Gemini's native API exposes thinking_budget for Gemini 2.5 and
     # thinking_level for Gemini 3+. reasoning_effort is an OpenAI parameter,
     # not a native Google API parameter, so it must not be advertised here.
@@ -884,8 +921,9 @@ def template_for(model_id: str) -> dict:
         re.match(r"^gemini-2\.5(?:-|$)", model_id) is not None and not is_specialized
     )
     # The official thinking-level matrix differs by Gemini generation.
-    # The 3.8 live model does not expose thinking levels; the Gemini 4 model
-    # pages document the per-model level values in GOOGLE_GEMINI_4_MODEL_SPECS.
+    # The 3.8 live model does not expose thinking levels; the Gemini 4
+    # values are parsed from each model page (parse_model_metadata),
+    # so the template leaves them unset.
     modern_level_models = {
         "gemini-3.8-flash",
         "gemini-3.8-live-extended-thinking",
@@ -902,15 +940,9 @@ def template_for(model_id: str) -> dict:
         else None
     )
     level_values = (
-        list(gemini_4_spec["thinking_level_values"])
-        if gemini_4_spec
-        else (
-            ["low", "medium", "high"]
-            if is_modern_level
-            else (
-                ["minimal", "low", "medium", "high"] if is_gemini_3_thinking else None
-            )
-        )
+        ["low", "medium", "high"]
+        if is_modern_level
+        else (["minimal", "low", "medium", "high"] if is_gemini_3_thinking else None)
     )
     control = (
         {
@@ -933,7 +965,7 @@ def template_for(model_id: str) -> dict:
     if gemini_4_spec:
         extra.update(
             {
-                "source": gemini_4_spec["source"],
+                "source": f"https://ai.google.dev/gemini-api/docs/models/{model_id}",
                 "long_decode_max_output_tokens": 1_048_576,
                 "long_decode_requires_opt_in": True,
             }
@@ -970,8 +1002,7 @@ def apply_gemini4_metadata(
 ) -> None:
     """Apply the modality matrix from Google's current Gemini 4 model pages."""
     model_id = model.get("model_id", "")
-    spec = GOOGLE_GEMINI_4_MODEL_SPECS.get(model_id)
-    if not spec:
+    if model_id not in GOOGLE_GEMINI_4_MODEL_IDS:
         return
 
     # Modalities verified from the model's own detail page (or already
@@ -981,6 +1012,17 @@ def apply_gemini4_metadata(
         for field in ("input_modalities", "output_modalities")
         if model.get(field)
     }
+    # Thinking levels parsed from the model's own page (or already
+    # carried in the record) likewise win over the template, which no
+    # longer carries per-model values.
+    if model.get("thinking_level_values"):
+        for field in (
+            "supports_thinking_level",
+            "thinking_level_values",
+            "thinking_control",
+        ):
+            if field in model:
+                preserved_modalities[field] = deepcopy(model[field])
     template = template_for(model_id)
     for field in (
         "input_modalities",
@@ -1009,7 +1051,7 @@ def apply_gemini4_metadata(
         "speech_understanding": True,
         "supports_streaming": None,
         "supports_realtime": False,
-        "source_url": spec["source"],
+        "source_url": f"https://ai.google.dev/gemini-api/docs/models/{model_id}",
         "status": "documented",
         "endpoints": {"speech_understanding": True},
         "extra": {},
@@ -1023,7 +1065,7 @@ def apply_gemini4_metadata(
         "video_to_video": False,
         "supports_streaming": None,
         "supports_realtime": False,
-        "source_url": spec["source"],
+        "source_url": f"https://ai.google.dev/gemini-api/docs/models/{model_id}",
         "status": "documented",
         "endpoints": {"understanding": True},
         "input_mime_types": list(
@@ -1465,9 +1507,7 @@ def main() -> None:
     # Reapply page-derived values after templates so newly parsed model
     # controls are retained on subsequent refreshes too.
     for model in models:
-        apply_model_metadata(
-            model, model_specs.get(model.get("model_id", ""))
-        )
+        apply_model_metadata(model, model_specs.get(model.get("model_id", "")))
 
     # Insert missing models that have templates
     for mid in google_prices:
@@ -1481,9 +1521,7 @@ def main() -> None:
         inserted += 1
 
     for model in models:
-        apply_modality_pricing(
-            model, modality_pricing.get(model.get("model_id", ""))
-        )
+        apply_modality_pricing(model, modality_pricing.get(model.get("model_id", "")))
 
     # Apply non-token prices discovered from the same official page.
     for mid, extra_patch in discovered_extras.items():
