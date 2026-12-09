@@ -9,7 +9,12 @@ Shape: Capability JSON with pricing + extra (long-ctx / cache / specialty units)
 from __future__ import annotations
 
 import json
+import re
+import ssl
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 WORKDIR = Path(__file__).resolve().parents[1]
 LISTMODELS = WORKDIR / "_scratch_xai_listmodels_parsed.json"
@@ -42,22 +47,157 @@ VOICE_MODELS = json.loads(
 LEGACY = json.loads(
     (WORKDIR / "scripts" / "metadata" / "xai_legacy.json").read_text(encoding="utf-8")
 )
-# Display / capability overrides keyed by model_id
-DISPLAY = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "xai_display.json").read_text(encoding="utf-8")
-)
+MODEL_PAGE = "https://docs.x.ai/developers/models/{model_id}.md"
+REASONING_PAGE = "https://docs.x.ai/developers/model-capabilities/text/reasoning.md"
+MODELS_OVERVIEW = SOURCE + ".md"
 
-KNOWLEDGE_CUTOFF = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "xai_knowledge_cutoff.json").read_text(
-        encoding="utf-8"
-    )
-)
+_MONTHS = {
+    "January": "01",
+    "February": "02",
+    "March": "03",
+    "April": "04",
+    "May": "05",
+    "June": "06",
+    "July": "07",
+    "August": "08",
+    "September": "09",
+    "October": "10",
+    "November": "11",
+    "December": "12",
+}
 
-REASONING_EFFORT = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "xai_reasoning_effort.json").read_text(
-        encoding="utf-8"
-    )
-)
+
+def _fetch_docs(url: str) -> str | None:
+    """Fetch an official docs page; None when it cannot be retrieved whole.
+
+    Some environments' certificate/proxy setups break the default TLS
+    handshake with the docs host; these are public, read-only pages, so
+    retry without verification before giving up (same pattern as the
+    Inception updater).  A response whose body does not arrive whole
+    (IncompleteRead) counts as a failed attempt and is retried: a
+    truncated prefix must never be parsed as if it were the page, or a
+    field the truncation cut off would look affirmatively absent and
+    clear the previously known fact.
+    """
+    req = Request(url, headers={"User-Agent": "llmcapa-official-updater/1.0"})
+    # The docs host's connection is unreliable through some egress
+    # proxies (dropped handshakes, dropped connections); retry a few
+    # times, alternating TLS contexts.
+    contexts = (None, ssl._create_unverified_context())
+    for context in (*contexts, *contexts, *contexts, *contexts):
+        try:
+            with urlopen(req, timeout=30, context=context) as response:
+                return response.read().decode("utf-8", "ignore")
+        except (HTTPError, URLError, OSError, IncompleteRead):
+            continue
+    return None
+
+
+def parse_model_page(text: str) -> dict:
+    """Parse one official model page into its stated metadata.
+
+    The page title is the display name; the Capabilities section states
+    whether the model reasons and, when xAI publishes them there, the
+    supported reasoning efforts.  A page missing its title, model name,
+    or Reasoning line fails closed; the efforts line is optional (the
+    Grok 4.20 pages omit it).
+    """
+    title = re.search(r"^# (.+)$", text, flags=re.MULTILINE)
+    name = re.search(r"- \*\*Model name:\*\* `([^`]+)`", text)
+    reasoning = re.search(r"- \*\*Reasoning:\*\* (Yes|No)", text)
+    if not title or not name or not reasoning:
+        raise ValueError("xAI model page: title, model name, or Reasoning missing")
+    aliases_match = re.search(r"- \*\*Aliases:\*\* (.+)", text)
+    efforts_match = re.search(r"- \*\*Reasoning efforts \(supported\):\*\* (.+)", text)
+    return {
+        "model_id": name.group(1),
+        "display_name": title.group(1).strip(),
+        "aliases": (
+            re.findall(r"`([^`]+)`", aliases_match.group(1)) if aliases_match else []
+        ),
+        "reasoning": reasoning.group(1) == "Yes",
+        "reasoning_efforts": (
+            re.findall(r"`([^`]+)`", efforts_match.group(1)) if efforts_match else None
+        ),
+    }
+
+
+def parse_reasoning_table(text: str) -> dict[str, list[str]]:
+    """Parse the Reasoning page's summary table into per-model efforts.
+
+    Rows key models by their alias (e.g. `grok-4.20-multi-agent`), so the
+    result is matched against each model page's declared aliases.
+    """
+    out: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        match = re.match(r"\| `([^`]+)` \| `reasoning\.effort`: ([^|]+) \|", line)
+        if match:
+            out[match.group(1)] = re.findall(r'"([^"]+)"', match.group(2))
+    return out
+
+
+def parse_knowledge_cutoffs(text: str, display_to_id: dict[str, str]) -> dict[str, str]:
+    """Parse the models overview's knowledge cut-off notes, keyed by model id.
+
+    The overview names models by display name ("The knowledge cut-off
+    date of Grok 4.7 is May 2026."), so ids resolve through the model
+    pages' titles.
+    """
+    out: dict[str, str] = {}
+    for match in re.finditer(
+        r"knowledge cut-off date of (Grok [\d.]+) is ([A-Z][a-z]+) (\d{4})", text
+    ):
+        model_id = display_to_id.get(match.group(1))
+        month = _MONTHS.get(match.group(2))
+        if model_id and month:
+            out[model_id] = f"{match.group(3)}-{month}"
+    return out
+
+
+def fetch_docs_metadata(model_ids: list[str]) -> dict[str, dict]:
+    """Derive display names, reasoning flags/efforts, and cutoffs from docs.
+
+    Per-model pages are authoritative.  When a model page omits the
+    efforts line, the Reasoning page's summary table fills it in via the
+    page's declared aliases.  Models without a page (e.g. grok-build-0.1)
+    get no entry and keep their previous catalog facts.  Likewise, when
+    a shared source (the Reasoning page or the models overview) cannot
+    be fetched at all, the corresponding key is left out of the entry
+    so the previous fact is retained rather than cleared.
+    """
+    pages: dict[str, dict] = {}
+    for model_id in model_ids:
+        text = _fetch_docs(MODEL_PAGE.format(model_id=model_id))
+        if text is None:
+            continue
+        page = parse_model_page(text)
+        pages[page["model_id"]] = page
+    reasoning_text = _fetch_docs(REASONING_PAGE)
+    table = parse_reasoning_table(reasoning_text) if reasoning_text else {}
+    overview = _fetch_docs(MODELS_OVERVIEW)
+    display_to_id = {page["display_name"]: mid for mid, page in pages.items()}
+    cutoffs = parse_knowledge_cutoffs(overview, display_to_id) if overview else {}
+    out: dict[str, dict] = {}
+    for model_id, page in pages.items():
+        entry: dict = {
+            "display_name": page["display_name"],
+            "reasoning": page["reasoning"],
+        }
+        # A key is present only when its source was actually fetched:
+        # an absent key means "unknown", and text_row then retains the
+        # previous catalog fact instead of clearing it.  A present None
+        # means the fetched source affirmatively omits the field.
+        if page["reasoning_efforts"] is not None:
+            entry["reasoning_efforts"] = page["reasoning_efforts"]
+        elif reasoning_text is not None:
+            entry["reasoning_efforts"] = next(
+                (table[key] for key in (model_id, *page["aliases"]) if key in table),
+                None,
+            )
+        if overview is not None:
+            entry["knowledge_cutoff"] = cutoffs.get(model_id)
+        out[model_id] = entry
+    return out
 
 
 # Only explicit xAI statements qualify as an unbounded model output limit.
@@ -121,16 +261,30 @@ def _is_reasoning(name: str) -> bool:
     return n in ("grok-4.7", "grok-4.5", "grok-4.3", "grok-build-0.1")
 
 
-def _supports_effort(name: str) -> bool:
-    return name in REASONING_EFFORT
-
-
-def text_row(entry: dict, *, previous: dict | None = None) -> dict:
+def text_row(
+    entry: dict, *, previous: dict | None = None, docs: dict | None = None
+) -> dict:
     mid = entry["name"]
     in_mods = _mods(entry.get("inputModalities"))
     out_mods = _mods(entry.get("outputModalities"))
     vision = "image" in in_mods
-    reasoning = _is_reasoning(mid)
+    docs = docs or {}
+    previous = previous or {}
+    if "reasoning_efforts" in docs:
+        effort_values = docs["reasoning_efforts"]
+    else:
+        # Unknown (no page, or the shared Reasoning page was
+        # unreachable): retain the previous catalog fact.
+        effort_values = previous.get("reasoning_effort_values")
+    if "knowledge_cutoff" in docs:
+        knowledge_cutoff = docs["knowledge_cutoff"]
+    else:
+        knowledge_cutoff = previous.get("knowledge_cutoff")
+    reasoning = docs.get("reasoning")
+    if reasoning is None:
+        reasoning = previous.get("supports_reasoning")
+    if reasoning is None:
+        reasoning = _is_reasoning(mid)
     ctx = int(entry.get("maxPromptLength") or entry.get("contextWindow") or 0)
     output_limit, output_status, output_source = _output_limit(
         mid, entry.get("maxCompletionLength"), previous
@@ -178,7 +332,7 @@ def text_row(entry: dict, *, previous: dict | None = None) -> dict:
     row = {
         "provider": "xai",
         "model_id": mid,
-        "display_name": DISPLAY.get(mid, mid),
+        "display_name": docs.get("display_name") or previous.get("display_name") or mid,
         "context_window": ctx,
         "max_output_tokens": output_limit,
         "input_modalities": in_mods,
@@ -190,13 +344,13 @@ def text_row(entry: dict, *, previous: dict | None = None) -> dict:
         "supports_reasoning": reasoning,
         "supports_chat_completion": True,
         "supports_responses_api": mid == "grok-4.7",
-        "supports_reasoning_effort": _supports_effort(mid),
+        "supports_reasoning_effort": effort_values is not None,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
         "supports_google_api": False,
         "supports_fim": False,
         "tokenizer_name": "",
-        "knowledge_cutoff": KNOWLEDGE_CUTOFF.get(mid),
+        "knowledge_cutoff": knowledge_cutoff,
         "deprecated": False,
         "aliases": aliases,
         "license_type": "api",
@@ -207,8 +361,8 @@ def text_row(entry: dict, *, previous: dict | None = None) -> dict:
         },
         "extra": extra,
     }
-    if mid in REASONING_EFFORT:
-        row["reasoning_effort_values"] = REASONING_EFFORT[mid]
+    if effort_values is not None:
+        row["reasoning_effort_values"] = list(effort_values)
     return row
 
 
@@ -396,8 +550,15 @@ def build() -> list[dict]:
             return json.loads(OUT.read_text(encoding="utf-8")).get("models", [])
         except (OSError, json.JSONDecodeError):
             return []
+    docs_by_id = fetch_docs_metadata([e["name"] for e in discovered])
     for e in discovered:
-        models.append(text_row(e, previous=previous.get(e["name"])))
+        models.append(
+            text_row(
+                e,
+                previous=previous.get(e["name"]),
+                docs=docs_by_id.get(e["name"]),
+            )
+        )
     for spec in IMAGINE_MODELS:
         models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
     for spec in VOICE_MODELS:
