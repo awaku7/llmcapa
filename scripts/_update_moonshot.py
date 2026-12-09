@@ -144,6 +144,41 @@ def parse_model_list(markdown: str) -> tuple[dict[str, str], dict[str, str]]:
 # --- guides -------------------------------------------------------------
 
 
+def _resolve_named_model(tail: str, model_ids) -> str | None:
+    """Resolve a model named at the start of `tail` to its id.
+
+    Guides name models by display name, with or without the "Kimi "
+    prefix ("Kimi K3.1 Pro", "K3.1 Pro"). The longest candidate wins
+    and the match must end at a boundary, so "K3" never matches the
+    start of "K3.1 Pro" (its decimal point is not a boundary).
+    """
+    names: dict[str, str] = {}
+    for model_id in model_ids:
+        display = _display_name(model_id)
+        names[display] = model_id
+        if display.startswith("Kimi "):
+            names[display[len("Kimi ") :]] = model_id
+    for name in sorted(names, key=len, reverse=True):
+        if tail.startswith(name):
+            rest = tail[len(name) :]
+            if _is_name_boundary(rest):
+                return names[name]
+    return None
+
+
+def _is_name_boundary(rest: str) -> bool:
+    if not rest:
+        return True
+    if rest[0].isalnum():
+        return False
+    if rest[0] in ".-":
+        # A decimal point or hyphen continues the name when a word
+        # character follows ("K3" inside "K3.1"); a trailing one at
+        # the end of a sentence does not.
+        return len(rest) == 1 or not rest[1].isalnum()
+    return True
+
+
 def parse_thinking_models(markdown: str) -> dict[str, list[str]]:
     """Reasoning effort values per model from the thinking-models guide.
 
@@ -169,17 +204,25 @@ def parse_thinking_models(markdown: str) -> dict[str, list[str]]:
                     quoted.append(value)
         if quoted:
             efforts[model_id] = quoted
-        elif "same thinking behavior as" in text:
-            inherits[model_id] = text
+        elif "same thinking behavior as " in text:
+            tail = text.split("same thinking behavior as ", 1)[1]
+            base_id = _resolve_named_model(tail, bullets)
+            if base_id is None or base_id == model_id:
+                raise ValueError(
+                    f"unresolvable thinking-behavior reference for {model_id}"
+                )
+            inherits[model_id] = base_id
         else:
             raise ValueError(f"cannot derive thinking behavior for {model_id}")
-    for model_id in inherits:
-        for other_id, values in efforts.items():
-            if other_id != model_id:
-                efforts[model_id] = list(values)
-                break
-        else:
-            raise ValueError(f"no thinking model to inherit from for {model_id}")
+    while inherits:
+        progressed = False
+        for model_id, base_id in list(inherits.items()):
+            if base_id in efforts:
+                efforts[model_id] = list(efforts[base_id])
+                del inherits[model_id]
+                progressed = True
+        if not progressed:
+            raise ValueError(f"unresolvable thinking inheritance: {inherits}")
     return efforts
 
 
@@ -209,20 +252,15 @@ def _variant_bases(current: dict[str, str]) -> dict[str, str]:
     """Map a variant model id to the id of the model it is a variant of,
     from the model list's own descriptions ("The high-speed variant of
     Kimi K3.1 Pro ...")."""
-    by_display = {_display_name(model_id): model_id for model_id in current}
     variants: dict[str, str] = {}
     for model_id, description in current.items():
         if "variant of " not in description:
             continue
         tail = description.split("variant of ", 1)[1]
-        # Longest first: "Kimi K3.1 Pro" must win over "Kimi K3", whose
-        # name is a prefix that ends at the version's decimal point.
-        for display, base_id in sorted(
-            by_display.items(), key=lambda item: -len(item[0])
-        ):
-            if tail.startswith(display):
-                variants[model_id] = base_id
-                break
+        base_id = _resolve_named_model(tail, current)
+        if base_id is None or base_id == model_id:
+            raise ValueError(f"unresolvable variant reference for {model_id}")
+        variants[model_id] = base_id
     return variants
 
 

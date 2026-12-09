@@ -122,6 +122,18 @@ def test_variant_base_resolves_the_full_display_name():
     }
 
 
+def test_thinking_inheritance_follows_the_named_model():
+    # An unrelated model with explicit values listed first must not
+    # become the inheritance source: kimi-k3 names K3.1 Pro.
+    markdown = (
+        "* **`kimi-k9`**: a future model whose `reasoning_effort` field "
+        'supports `"low"` only.\n' + THINKING_MARKDOWN
+    )
+    efforts = updater.parse_thinking_models(markdown)
+    assert efforts["kimi-k9"] == ["low"]
+    assert efforts["kimi-k3"] == ["low", "high", "max"]
+
+
 def test_build_derives_the_pricing_table_roster():
     rows = {row["model_id"]: row for row in _build()}
     assert set(rows) == {
