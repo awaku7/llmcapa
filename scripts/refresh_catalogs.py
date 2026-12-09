@@ -27,6 +27,10 @@ DATA_DIR = ROOT / "src" / "llmcapa" / "data"
 # that file is refreshed (validated, staged, rolled back) together with
 # the Hugging Face catalog and with no other provider.
 MASTERS_RELATIVE_PATH = "src/llmcapa/_masters.py"
+# Models dropped as deprecated are remembered here, keyed by the catalog
+# that retired them, so gateway catalogs can drop the same models too.
+RETIRED_MODELS_PATH = Path(__file__).with_name("retired_models.json")
+RETIRED_RELATIVE_PATH = "scripts/retired_models.json"
 DEFAULT_OUTPUT = ROOT / "outputs" / "catalog_refresh"
 CATALOG_FILENAME_OVERRIDES = {
     "azure-foundry": "azure_foundry.json",
@@ -139,20 +143,101 @@ def retain_unlisted_models(
     return len(missing)
 
 
-def drop_deprecated_models(catalog: dict[str, Any]) -> int:
+def drop_deprecated_models(catalog: dict[str, Any]) -> list[str]:
     """Remove rows marked deprecated; retired models leave the catalog.
 
     Catalogs keep only models their provider still offers. A row whose
     own record says it is deprecated is dropped on refresh instead of
-    being carried forward (or retained) forever.
+    being carried forward (or retained) forever. Returns the dropped
+    model ids so the caller can record them as retired.
     """
     rows = catalog.get("models")
     if not isinstance(rows, list):
-        return 0
+        return []
     kept = [row for row in rows if row.get("deprecated") is not True]
-    dropped = len(rows) - len(kept)
+    dropped = [row["model_id"] for row in rows if row.get("deprecated") is True]
     if dropped:
         catalog["models"] = kept
+    return dropped
+
+
+def load_retired_models(path: Path = RETIRED_MODELS_PATH) -> dict[str, list[str]]:
+    """Read the retired-model tombstones, keyed by retiring catalog."""
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        provider: sorted(model_ids)
+        for provider, model_ids in payload.items()
+        if isinstance(model_ids, list)
+    }
+
+
+def save_retired_models(
+    retired: dict[str, list[str]], path: Path = RETIRED_MODELS_PATH
+) -> None:
+    payload = {
+        provider: sorted(set(model_ids))
+        for provider, model_ids in sorted(retired.items())
+        if model_ids
+    }
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def drop_retired_gateway_models(
+    catalog: dict[str, Any],
+    provider: str,
+    retired: dict[str, list[str]],
+) -> list[str]:
+    """Drop gateway rows whose maker retired the underlying model.
+
+    Vercel rows name their maker model in ``extra.native_model_id``;
+    resale catalogs (OpenRouter, Novita, Together, Modellix media) use
+    ``maker/model`` ids; Bedrock's ``anthropic.*`` rows map to Anthropic
+    catalog ids. A row is dropped only when its maker model is recorded
+    as retired, never merely because it is absent from the maker's
+    catalog.
+    """
+    rows = catalog.get("models")
+    if not isinstance(rows, list) or not retired:
+        return []
+    if provider == "vercel":
+        retired_ids = {model_id for ids in retired.values() for model_id in ids}
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            extra = row.get("extra")
+            native = extra.get("native_model_id") if isinstance(extra, dict) else None
+            return native in retired_ids
+
+    elif provider in ("openrouter", "novita", "together", "modellix_media"):
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            maker, sep, model_id = row["model_id"].partition("/")
+            return bool(sep) and model_id in retired.get(maker, [])
+
+    elif provider == "amazon":
+        anthropic_retired = set(retired.get("anthropic", []))
+        if not anthropic_retired:
+            return []
+        try:
+            from _update_amazon import _anthropic_catalog_id
+        except ImportError:  # pragma: no cover - package-style import
+            from scripts._update_amazon import _anthropic_catalog_id
+
+        def is_retired(row: dict[str, Any]) -> bool:
+            model_id = row["model_id"]
+            return model_id.startswith("anthropic.") and (
+                _anthropic_catalog_id(model_id) in anthropic_retired
+            )
+
+    else:
+        return []
+    dropped = [row["model_id"] for row in rows if is_retired(row)]
+    if dropped:
+        catalog["models"] = [row for row in rows if not is_retired(row)]
     return dropped
 
 
@@ -732,7 +817,16 @@ def run_provider(
         updated = load_catalog(path)
         retained = retain_unlisted_models(previous, updated)
         fallbacks = preserve_known_capabilities(previous, updated)
-        dropped = drop_deprecated_models(updated)
+        retired = load_retired_models()
+        dropped_ids = drop_deprecated_models(updated)
+        retired_dirty = False
+        if dropped_ids:
+            retired[provider] = sorted(
+                set(retired.get(provider, [])) | set(dropped_ids)
+            )
+            retired_dirty = True
+        swept_ids = drop_retired_gateway_models(updated, provider, retired)
+        dropped = len(dropped_ids) + len(swept_ids)
         raw_updated = json.loads(path.read_text(encoding="utf-8"))
         saved = raw_updated
         if retained or fallbacks or dropped:
@@ -766,6 +860,13 @@ def run_provider(
             # unstaged would discard the tags the new catalog references.
             subprocess.run(
                 ["git", "add", "--", MASTERS_RELATIVE_PATH], cwd=ROOT, check=True
+            )
+        if retired_dirty:
+            # Same staging rule as the master table: an unstaged
+            # tombstone file would be rolled back by the finally block.
+            save_retired_models(retired)
+            subprocess.run(
+                ["git", "add", "--", RETIRED_RELATIVE_PATH], cwd=ROOT, check=True
             )
         status["status"] = (
             "updated" if any(diff.values()) or masters_touched else "unchanged"

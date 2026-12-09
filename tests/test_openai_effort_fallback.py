@@ -98,3 +98,27 @@ def test_no_catalog_contains_deprecated_models():
                 path.name,
                 model.get("model_id"),
             )
+
+
+def test_gateway_catalogs_do_not_carry_retired_models():
+    # Models retired by their maker (recorded in the tombstone file)
+    # must not linger in the gateway catalogs either.
+    retired = json.loads(
+        (ROOT / "scripts" / "retired_models.json").read_text(encoding="utf-8")
+    )
+    data_dir = ROOT / "src" / "llmcapa" / "data"
+
+    vercel = json.loads((data_dir / "vercel.json").read_text(encoding="utf-8"))
+    retired_ids = {mid for ids in retired.values() for mid in ids}
+    for model in vercel["models"]:
+        native = (model.get("extra") or {}).get("native_model_id")
+        assert native not in retired_ids, model["model_id"]
+
+    for name in ("openrouter", "novita", "together", "modellix_media"):
+        catalog = json.loads((data_dir / f"{name}.json").read_text(encoding="utf-8"))
+        for model in catalog["models"]:
+            maker, sep, model_id = model["model_id"].partition("/")
+            assert not sep or model_id not in retired.get(maker, []), (
+                name,
+                model["model_id"],
+            )

@@ -1107,16 +1107,84 @@ def test_drop_deprecated_models_removes_only_deprecated_rows():
             {"model_id": "dropped", "deprecated": True},
         ]
     }
-    assert refresh.drop_deprecated_models(catalog) == 1
+    assert refresh.drop_deprecated_models(catalog) == ["dropped"]
     assert [row["model_id"] for row in catalog["models"]] == [
         "kept-current",
         "kept-unmarked",
     ]
-    assert refresh.drop_deprecated_models(catalog) == 0
+    assert refresh.drop_deprecated_models(catalog) == []
 
 
 def test_drop_deprecated_models_handles_catalog_without_models():
-    assert refresh.drop_deprecated_models({"provider": "overlay"}) == 0
+    assert refresh.drop_deprecated_models({"provider": "overlay"}) == []
+
+
+def test_retired_models_round_trip(tmp_path):
+    path = tmp_path / "retired_models.json"
+    refresh.save_retired_models({"openai": ["gpt-4o", "gpt-4", "gpt-4o"]}, path)
+    assert refresh.load_retired_models(path) == {"openai": ["gpt-4", "gpt-4o"]}
+    assert refresh.load_retired_models(tmp_path / "missing.json") == {}
+
+
+def test_drop_retired_gateway_models_vercel_uses_native_model_id():
+    catalog = {
+        "models": [
+            {
+                "model_id": "claude-sonnet-4-5",
+                "extra": {"native_model_id": "claude-sonnet-4-5"},
+            },
+            {"model_id": "gpt-5.2", "extra": {"native_model_id": "gpt-5.2"}},
+            {"model_id": "no-native"},
+        ]
+    }
+    retired = {"anthropic": ["claude-sonnet-4-5"]}
+    assert refresh.drop_retired_gateway_models(catalog, "vercel", retired) == [
+        "claude-sonnet-4-5"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == ["gpt-5.2", "no-native"]
+
+
+def test_drop_retired_gateway_models_openrouter_uses_maker_prefix():
+    catalog = {
+        "models": [
+            {"model_id": "openai/gpt-4o"},
+            {"model_id": "openai/gpt-5.2"},
+            {"model_id": "anthropic/claude-sonnet-4-5"},
+        ]
+    }
+    retired = {"openai": ["gpt-4o"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "openai/gpt-4o"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "openai/gpt-5.2",
+        "anthropic/claude-sonnet-4-5",
+    ]
+
+
+def test_drop_retired_gateway_models_amazon_uses_anthropic_counterpart():
+    catalog = {
+        "models": [
+            {"model_id": "anthropic.claude-sonnet-4-20250514-v1:0"},
+            {"model_id": "anthropic.claude-sonnet-4-6"},
+            {"model_id": "amazon.nova-2-lite-v1"},
+        ]
+    }
+    retired = {"anthropic": ["claude-sonnet-4"]}
+    assert refresh.drop_retired_gateway_models(catalog, "amazon", retired) == [
+        "anthropic.claude-sonnet-4-20250514-v1:0"
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "anthropic.claude-sonnet-4-6",
+        "amazon.nova-2-lite-v1",
+    ]
+
+
+def test_drop_retired_gateway_models_ignores_other_providers():
+    catalog = {"models": [{"model_id": "gpt-4o"}]}
+    retired = {"openai": ["gpt-4o"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openai", retired) == []
+    assert len(catalog["models"]) == 1
 
 
 def test_refresh_guard_allows_deprecated_model_removal():

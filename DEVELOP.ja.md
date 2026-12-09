@@ -161,6 +161,8 @@ python scripts/_update_all_providers.py --provider openai
 
 廃止されたモデルはカタログに載せません。レコードに `deprecated: true` と記録されたモデルは、`scripts/refresh_catalogs.py` が更新のたびに取り除きます（`drop_deprecated_models`）。未掲載モデルの保持処理でも戻しません。更新時の消失チェックでは、以前のレコードが deprecated だったモデルの消失だけを許可し、それ以外の消失は従来どおり拒否します。個別の更新スクリプトを直接実行した場合は、その回の出力に deprecated レコードが含まれ得ますが、次回の一括更新で取り除かれます。
 
+取り除いたモデルは `scripts/retired_models.json` に記録され（どのカタログが廃止したか付き）、ゲートウェイ側のカタログからも同じモデルを取り除くために使われます。対象は Vercel（`extra.native_model_id` が廃止済みに一致するもの）、OpenRouter・Novita・Together・Modellix media（`メーカー/モデル` のモデル部分が廃止済みに一致するもの）、Amazon の `anthropic.*`（Anthropic 側の対応モデルが廃止済みのもの）です。メーカー側のカタログに単に載っていないだけのモデルは取り除きません。
+
 ### mdx.MaaS
 
 `src/llmcapa/data/mdx-maas.json` は、mdx.MaaS の公式モデル一覧に掲載された即時応答APIモデルのスナップショットです。次のスクリプトで公式モデル一覧ページから更新できます。

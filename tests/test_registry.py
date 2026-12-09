@@ -640,9 +640,9 @@ def test_get_with_provider():
 
 def test_get_without_provider_returns_first():
     """get(model_id) without provider should return the first-registered version."""
-    cap = llmcapa.get("deepseek/deepseek-v3.2")
-    # native deepseek file should win over novita for unqualified lookup
-    assert cap.provider in ("deepseek", "openrouter")
+    cap = llmcapa.get("gpt-5.2")
+    # the native openai record should win over the gateway/host copies
+    assert cap.provider == "openai"
 
 
 def test_provider_native_id_overrides_huggingface_alias() -> None:
