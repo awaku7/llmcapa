@@ -27,21 +27,16 @@ IMAGE_GENERATION_SOURCE = (
     "https://docs.x.ai/developers/model-capabilities/images/generation.md"
 )
 IMAGE_OVERVIEW_SOURCE = "https://docs.x.ai/developers/model-capabilities/imagine.md"
+VIDEO_GENERATION_SOURCE = (
+    "https://docs.x.ai/developers/model-capabilities/video/generation.md"
+)
 
 # Long-context threshold used by xAI text models (docs + ListModels)
 LONG_CTX_THRESHOLD = 200_000
 
-# Official docs pricing for Imagine / Voice (not fully in ListModels LanguageModel)
-IMAGINE_MODELS = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "imagine_models.json").read_text(
-        encoding="utf-8"
-    )
-)
-
-# Voice API (optional specialty entries — not chat LLMs)
-VOICE_MODELS = json.loads(
-    (WORKDIR / "scripts" / "metadata" / "voice_models.json").read_text(encoding="utf-8")
-)
+# Imagine / Voice specialty entries are not chat LLMs and do not appear
+# in ListModels with text prices; they are derived from the official
+# docs by fetch_specialty_specs() below.
 
 MODEL_PAGE = "https://docs.x.ai/developers/models/{model_id}.md"
 REASONING_PAGE = "https://docs.x.ai/developers/model-capabilities/text/reasoning.md"
@@ -362,6 +357,265 @@ def text_row(
     return row
 
 
+def _docs_section(text: str, heading: str) -> str:
+    """Slice one ``###`` section out of a docs page ("" when absent)."""
+    start = text.find(heading)
+    if start < 0:
+        return ""
+    rest = text[start + len(heading) :]
+    end = re.search(r"\n#{2,3} ", rest)
+    return rest[: end.start()] if end else rest
+
+
+def parse_imagine_video_prices(text: str) -> dict[str, tuple[float, str]]:
+    """Parse the overview's Image & Video Pricing table.
+
+    Returns {model_id: (price, unit)} with unit "image" or "second",
+    in table order.  Rows that do not match the published shape are
+    skipped rather than guessed.
+    """
+    section = _docs_section(text, "### Image & Video Pricing")
+    out: dict[str, tuple[float, str]] = {}
+    for match in re.finditer(
+        r"^\| (grok-[a-z0-9.\-]+) \| \$([\d.]+) / (image|sec) \|",
+        section,
+        flags=re.MULTILINE,
+    ):
+        unit = "image" if match.group(3) == "image" else "second"
+        out[match.group(1)] = (float(match.group(2)), unit)
+    return out
+
+
+def parse_voice_prices(text: str) -> dict[str, float]:
+    """Parse the overview's Voice Pricing table by API surface.
+
+    The table prices modes, not model ids: speech-to-speech per hour,
+    speech-to-text per hour for the REST and streaming APIs, and text
+    to speech per million characters.  Only the surfaces whose row
+    parses are returned; a missing key means "not stated" and the
+    corresponding catalog entry is retained from the previous run.
+    """
+    section = _docs_section(text, "### Voice Pricing")
+    out: dict[str, float] = {}
+    for line in section.splitlines():
+        if line.startswith("| Speech to Speech") and "Deprecated" not in line:
+            match = re.search(r"\(\$([\d.]+) / hr\)", line)
+            if match:
+                out["voice_agent_per_hour"] = float(match.group(1))
+        elif line.startswith("| Speech to Text"):
+            match = re.search(
+                r"\$([\d.]+) / hr \(REST\), \$([\d.]+) / hr \(Streaming\)", line
+            )
+            if match:
+                out["stt_batch_per_hour"] = float(match.group(1))
+                out["stt_stream_per_hour"] = float(match.group(2))
+        elif line.startswith("| Text to Speech"):
+            match = re.search(r"\$([\d.]+) / 1M chars", line)
+            if match:
+                out["tts_per_1m_chars"] = float(match.group(1))
+    return out
+
+
+def parse_specialty_page(text: str) -> dict:
+    """Parse one Imagine model page's At a glance block.
+
+    The page title is the model id itself on these pages, so the
+    display name is rebuilt from the id by the caller.  A page missing
+    its model name or Modalities line fails closed.
+    """
+    name = re.search(r"- \*\*Model name:\*\* `([^`]+)`", text)
+    modalities = re.search(r"- \*\*Modalities:\*\* ([^\n]+)", text)
+    if not name or not modalities:
+        raise ValueError("xAI specialty page: model name or Modalities missing")
+    sides = modalities.group(1).split("→")
+    if len(sides) != 2:
+        raise ValueError("xAI specialty page: Modalities has no arrow")
+    parse_side = lambda side: [
+        part.strip().lower() for part in side.split(",") if part.strip()
+    ]
+    return {
+        "model_id": name.group(1),
+        "input_modalities": parse_side(sides[0]),
+        "output_modalities": parse_side(sides[1]),
+    }
+
+
+def parse_image_resolutions(text: str) -> list[str]:
+    """Parse the image generation guide's supported resolutions."""
+    section = _docs_section(text, "### Resolution")
+    return [value.upper() for value in re.findall(r"\* `(\d+k)`", section)]
+
+
+def parse_video_resolutions(text: str, model_id: str) -> list[str]:
+    """Parse one video model's supported resolutions from the guide.
+
+    The Resolution section's table lists every value the API offers,
+    and its note names each model's cap ("supports up to 720p",
+    "renders `1080p` natively", "reaches 1080p ... by upscaling").
+    The model's list is the table values at or below the largest
+    resolution its note sentence mentions.  No table or no sentence
+    naming the model yields [], and the caller then retains the
+    previous catalog row instead of guessing.
+    """
+    section = _docs_section(text, "### Resolution")
+    values = sorted({int(v) for v in re.findall(r"\| `(\d+)p` \|", section)})
+    if not values:
+        return []
+    caps: list[int] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", section):
+        if f"`{model_id}`" in sentence:
+            caps += [int(v) for v in re.findall(r"`?(\d+)p`?", sentence)]
+    if not caps:
+        return []
+    cap = max(caps)
+    return [f"{value}p" for value in values if value <= cap]
+
+
+def _specialty_display_name(model_id: str) -> str:
+    parts = [
+        part if part[0].isdigit() else part.capitalize() for part in model_id.split("-")
+    ]
+    return " ".join(parts)
+
+
+# The Voice API's fixed surfaces: (model_id, display_name, input
+# modalities, output modalities, api tag, extra price key, voice-table
+# key).  Only the prices are volatile; they come from the Voice
+# Pricing table, and a surface whose price cannot be parsed is left
+# out so the previous catalog entry is retained.
+_VOICE_SURFACES = (
+    (
+        "grok-voice-agent",
+        "Grok Voice Agent",
+        ["audio", "text"],
+        ["audio", "text"],
+        "voice-agent",
+        "price_per_hour",
+        "voice_agent_per_hour",
+    ),
+    (
+        "grok-tts",
+        "Grok Text to Speech",
+        ["text"],
+        ["audio"],
+        "tts",
+        "price_per_1m_chars",
+        "tts_per_1m_chars",
+    ),
+    (
+        "grok-stt-batch",
+        "Grok Speech to Text (Batch)",
+        ["audio"],
+        ["text"],
+        "stt-batch",
+        "price_per_hour",
+        "stt_batch_per_hour",
+    ),
+    (
+        "grok-stt-stream",
+        "Grok Speech to Text (Streaming)",
+        ["audio"],
+        ["text"],
+        "stt-streaming",
+        "price_per_hour",
+        "stt_stream_per_hour",
+    ),
+)
+
+
+def fetch_specialty_specs() -> list[dict]:
+    """Derive the Imagine / Voice specialty specs from docs.x.ai.
+
+    Membership and headline prices come from the models overview's
+    pricing tables; each Imagine model's modalities come from its own
+    model page.  Anything whose source cannot be fetched or parsed is
+    left out, and build() then retains the previous catalog entry for
+    that model instead of dropping or guessing it.
+    """
+    overview = _fetch_docs(MODELS_OVERVIEW)
+    if overview is None:
+        return []
+    specs: list[dict] = []
+    prices = parse_imagine_video_prices(overview)
+    # The image specs carry the generation guide's resolution list.
+    # Without the guide, a rebuilt spec would erase that confirmed
+    # fact, so image models are left out entirely in that case and
+    # build() retains their previous rows.
+    resolutions: list[str] = []
+    if any(unit == "image" for _, unit in prices.values()):
+        guide = _fetch_docs(IMAGE_GENERATION_SOURCE)
+        resolutions = parse_image_resolutions(guide) if guide else []
+    video_guide: str | None = None
+    if any(unit == "second" for _, unit in prices.values()):
+        video_guide = _fetch_docs(VIDEO_GENERATION_SOURCE)
+    for model_id, (price, unit) in prices.items():
+        if unit == "image" and not resolutions:
+            continue
+        video_resolutions: list[str] = []
+        if unit == "second":
+            # Same rule as the image resolutions: without the guide's
+            # per-model statement the spec would erase the confirmed
+            # list, so the model is left to build()'s retention.
+            if video_guide is None:
+                continue
+            video_resolutions = parse_video_resolutions(video_guide, model_id)
+            if not video_resolutions:
+                continue
+        page_text = _fetch_docs(MODEL_PAGE.format(model_id=model_id))
+        if page_text is None:
+            continue
+        try:
+            page = parse_specialty_page(page_text)
+        except ValueError:
+            continue
+        if page["model_id"] != model_id:
+            continue
+        extra: dict = {"unit": unit, "source": SOURCE}
+        if unit == "image":
+            extra["price_per_image"] = price
+            extra["resolutions"] = resolutions
+        else:
+            extra["price_per_second"] = price
+            extra["resolutions"] = video_resolutions
+        specs.append(
+            {
+                "model_id": model_id,
+                "display_name": _specialty_display_name(model_id),
+                "input_modalities": page["input_modalities"],
+                "output_modalities": page["output_modalities"],
+                "extra": extra,
+            }
+        )
+    voice = parse_voice_prices(overview)
+    for (
+        model_id,
+        display,
+        in_mods,
+        out_mods,
+        api,
+        price_key,
+        voice_key,
+    ) in _VOICE_SURFACES:
+        if voice_key not in voice:
+            continue
+        unit = "1m_chars" if price_key == "price_per_1m_chars" else "hour"
+        specs.append(
+            {
+                "model_id": model_id,
+                "display_name": display,
+                "input_modalities": in_mods,
+                "output_modalities": out_mods,
+                "extra": {
+                    price_key: voice[voice_key],
+                    "unit": unit,
+                    "source": SOURCE,
+                    "api": api,
+                },
+            }
+        )
+    return specs
+
+
 def specialty_row(
     spec: dict, *, deprecated: bool = False, previous: dict | None = None
 ) -> dict:
@@ -409,6 +663,11 @@ def specialty_row(
     }
     if spec.get("image") is not None:
         row["image"] = dict(spec["image"])
+    elif previous and previous.get("image") is not None:
+        # The detailed image capabilities are confirmed metadata the
+        # derived spec does not restate; keep the previous block
+        # rather than dropping it on the next run.
+        row["image"] = dict(previous["image"])
     return row
 
 
@@ -514,10 +773,26 @@ def build() -> list[dict]:
                 docs=docs_by_id.get(e["name"]),
             )
         )
-    for spec in IMAGINE_MODELS:
+    specialty_ids: set[str] = set()
+    for spec in fetch_specialty_specs():
+        specialty_ids.add(spec["model_id"])
         models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
-    for spec in VOICE_MODELS:
-        models.append(specialty_row(spec, previous=previous.get(spec["model_id"])))
+    # A specialty entry whose docs source was unreachable or stopped
+    # stating its price keeps its previous catalog row rather than
+    # vanishing or being rebuilt from a guess.  Specialty rows are
+    # the previous rows no ListModels entry produced that carry a
+    # per-unit price in extra.
+    discovered_ids = {e["name"] for e in discovered}
+    for model_id, row in previous.items():
+        if model_id in specialty_ids or model_id in discovered_ids:
+            continue
+        extra = row.get("extra") or {}
+        if (
+            isinstance(extra, dict)
+            and extra.get("unit")
+            and not row.get("supports_chat_completion")
+        ):
+            models.append(row)
     apply_server_compaction(models)
     return models
 
