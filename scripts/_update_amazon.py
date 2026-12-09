@@ -824,6 +824,55 @@ def add_bedrock_claude_models(
     return inserted
 
 
+def mirror_claude_effort_values(
+    models: list[dict], anthropic_models: dict[str, dict] | None = None
+) -> int:
+    """Mirror reasoning effort support for Bedrock Claude records.
+
+    Bedrock model cards do not publish effort levels, and the card merge
+    carries existing values forward, so values copied from the anthropic
+    catalog went stale when Anthropic widened support (and card-built
+    records never received the values at all). The native anthropic
+    catalog -- itself derived from Anthropic's official Effort page -- is
+    the source for both the flag and the values. Returns how many records
+    changed.
+    """
+    if anthropic_models is None:
+        anthropic_models = {
+            model.get("model_id"): model
+            for model in json.loads(ANTHROPIC_DATA.read_text(encoding="utf-8")).get(
+                "models", []
+            )
+        }
+    changed = 0
+    for model in models:
+        model_id = str(model.get("model_id", ""))
+        if not model_id.startswith("anthropic."):
+            continue
+        source = anthropic_models.get(_anthropic_catalog_id(model_id))
+        if source is None:
+            continue
+        before = (
+            model.get("supports_reasoning_effort"),
+            model.get("reasoning_effort_values"),
+        )
+        values = source.get("reasoning_effort_values")
+        if values:
+            model["supports_reasoning_effort"] = True
+            model["reasoning_effort_values"] = list(values)
+        else:
+            model.pop("reasoning_effort_values", None)
+            if source.get("supports_reasoning_effort") is False:
+                model["supports_reasoning_effort"] = False
+        after = (
+            model.get("supports_reasoning_effort"),
+            model.get("reasoning_effort_values"),
+        )
+        if before != after:
+            changed += 1
+    return changed
+
+
 def _merge_official_model(existing: dict, official: dict) -> dict:
     """Refresh documented fields while retaining curated/pricing metadata."""
     merged = dict(existing)
@@ -960,7 +1009,9 @@ def build(
             model["computer_use"] = computer_use
         elif (model.get("computer_use") or {}).get("provider") == "amazon":
             model.pop("computer_use", None)
+    mirrored = mirror_claude_effort_values(models)
     print(f"Bedrock Claude Computer Use models inserted={bedrock_claude_inserted}")
+    print(f"Bedrock Claude effort records mirrored={mirrored}")
     return dedupe_model_ids(models)
 
 

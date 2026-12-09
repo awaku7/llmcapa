@@ -371,3 +371,88 @@ def test_anthropic_catalog_id_derivation():
     assert updater._anthropic_catalog_id("anthropic.claude-opus-5-5") == (
         "claude-opus-5-5"
     )
+
+
+def test_mirror_claude_effort_values_syncs_flag_and_values():
+    updater = _updater()
+    anthropic_models = {
+        "claude-opus-4-7": {
+            "supports_reasoning_effort": True,
+            "reasoning_effort_values": ["low", "medium", "high", "xhigh", "max"],
+        },
+        "claude-opus-4-6": {
+            "supports_reasoning_effort": True,
+            "reasoning_effort_values": ["low", "medium", "high", "max"],
+        },
+        "claude-sonnet-4-5": {"supports_reasoning_effort": False},
+    }
+    models = [
+        {  # stale copied values are refreshed
+            "model_id": "anthropic.claude-opus-4-7",
+            "supports_reasoning_effort": True,
+            "reasoning_effort_values": ["low", "medium", "high", "max"],
+        },
+        {  # versioned Bedrock id resolves to the same catalog record
+            "model_id": "anthropic.claude-opus-4-6-v1",
+            "supports_reasoning_effort": False,
+        },
+        {  # unsupported counterpart clears stale values
+            "model_id": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "supports_reasoning_effort": True,
+            "reasoning_effort_values": ["low"],
+        },
+        {  # no anthropic counterpart: untouched
+            "model_id": "anthropic.claude-unknown-1",
+            "supports_reasoning_effort": True,
+            "reasoning_effort_values": ["low"],
+        },
+        {  # non-Claude record: untouched
+            "model_id": "amazon.nova-pro-v1:0",
+            "supports_reasoning_effort": False,
+        },
+    ]
+    changed = updater.mirror_claude_effort_values(models, anthropic_models)
+    assert changed == 3
+    assert models[0]["reasoning_effort_values"] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    assert models[1]["supports_reasoning_effort"] is True
+    assert models[1]["reasoning_effort_values"] == ["low", "medium", "high", "max"]
+    assert models[2]["supports_reasoning_effort"] is False
+    assert "reasoning_effort_values" not in models[2]
+    assert models[3]["reasoning_effort_values"] == ["low"]
+    assert "reasoning_effort_values" not in models[4]
+
+
+def test_amazon_claude_effort_values_match_anthropic_catalog():
+    import json
+
+    updater = _updater()
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    anthropic = {
+        model["model_id"]: model
+        for model in json.loads(
+            (ROOT / "src" / "llmcapa" / "data" / "anthropic.json").read_text(
+                encoding="utf-8"
+            )
+        )["models"]
+    }
+    for model in amazon["models"]:
+        model_id = str(model.get("model_id", ""))
+        if not model_id.startswith("anthropic."):
+            continue
+        source = anthropic.get(updater._anthropic_catalog_id(model_id))
+        if source is None:
+            continue
+        assert model.get("reasoning_effort_values") == source.get(
+            "reasoning_effort_values"
+        ), model_id
+        assert model.get("supports_reasoning_effort") == source.get(
+            "supports_reasoning_effort"
+        ), model_id
