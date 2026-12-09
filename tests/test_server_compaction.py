@@ -213,3 +213,30 @@ def test_amazon_apply_marks_threshold_only():
     assert models[0]["server_compaction_forms"] == ["threshold"]
     assert "supports_server_compaction" not in models[1]
     assert "supports_server_compaction" not in models[2]
+
+
+def test_features_lists_server_compaction_when_supported():
+    cap = Capability(provider="x", model_id="m", supports_server_compaction=True)
+    assert "server_compaction" in cap.features()
+    plain = Capability(provider="x", model_id="m")
+    assert "server_compaction" not in plain.features()
+
+
+def test_can_be_replaced_by_checks_server_compaction_by_default():
+    base = Capability(
+        provider="x",
+        model_id="a",
+        context_window=1000,
+        supports_server_compaction=True,
+        server_compaction_forms=["threshold"],
+    )
+    without = Capability(provider="x", model_id="b", context_window=1000)
+    with_it = Capability(
+        provider="x",
+        model_id="c",
+        context_window=1000,
+        supports_server_compaction=True,
+        server_compaction_forms=["on_demand"],
+    )
+    assert base.can_be_replaced_by(without) is False
+    assert base.can_be_replaced_by(with_it) is True
