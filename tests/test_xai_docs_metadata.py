@@ -207,3 +207,71 @@ def test_bundled_xai_catalog_matches_docs_derivation() -> None:
     assert multi["display_name"] == "Grok 4.20 Multi-Agent Beta"
     assert multi["reasoning_effort_values"] == ["low", "medium", "high", "xhigh"]
     assert by_id["grok-build-0.1"]["display_name"] == "Grok Build 0.1"
+
+
+def test_fetch_docs_metadata_marks_unfetched_sources_unknown(monkeypatch) -> None:
+    pages = {
+        _update_xai.MODEL_PAGE.format(model_id="grok-4.7"): PAGE_WITH_EFFORTS,
+        _update_xai.MODEL_PAGE.format(
+            model_id="grok-4.20-multi-agent-0309"
+        ): PAGE_WITHOUT_EFFORTS,
+        # REASONING_PAGE and MODELS_OVERVIEW absent: fetches return None.
+    }
+    monkeypatch.setattr(_update_xai, "_fetch_docs", pages.get)
+    meta = _update_xai.fetch_docs_metadata(["grok-4.7", "grok-4.20-multi-agent-0309"])
+    # The 4.7 page states its efforts itself, so they are known even
+    # without the shared pages.
+    assert meta["grok-4.7"]["reasoning_efforts"] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    ]
+    # The overview was not fetched: the cutoff is unknown, not absent.
+    assert "knowledge_cutoff" not in meta["grok-4.7"]
+    # The multi-agent efforts live only in the unfetched summary table.
+    assert "reasoning_efforts" not in meta["grok-4.20-multi-agent-0309"]
+
+
+def test_text_row_retains_previous_facts_when_docs_unknown() -> None:
+    entry = {
+        "name": "grok-4.7",
+        "maxPromptLength": 500_000,
+        "inputModalities": [1, 2],
+        "outputModalities": [1],
+        "promptTextTokenPrice": 2,
+        "completionTextTokenPrice": 6,
+    }
+    previous = {
+        "display_name": "Grok 4.7",
+        "supports_reasoning": True,
+        "reasoning_effort_values": ["low", "medium", "high", "xhigh"],
+        "knowledge_cutoff": "2026-05",
+        "max_output_tokens": 0,
+        "extra": {},
+    }
+    # Docs outage: no docs entry at all.
+    row = _update_xai.text_row(entry, previous=previous)
+    assert row["supports_reasoning_effort"] is True
+    assert row["reasoning_effort_values"] == ["low", "medium", "high", "xhigh"]
+    assert row["knowledge_cutoff"] == "2026-05"
+
+    # Page fetched but the shared sources were not: keys are absent and
+    # the previous facts are still retained.
+    partial_docs = {"display_name": "Grok 4.7", "reasoning": True}
+    row = _update_xai.text_row(entry, previous=previous, docs=partial_docs)
+    assert row["reasoning_effort_values"] == ["low", "medium", "high", "xhigh"]
+    assert row["knowledge_cutoff"] == "2026-05"
+
+    # Fetched sources affirmatively omit the fields: keys present with
+    # None clear the previous facts.
+    cleared_docs = {
+        "display_name": "Grok 4.7",
+        "reasoning": True,
+        "reasoning_efforts": None,
+        "knowledge_cutoff": None,
+    }
+    row = _update_xai.text_row(entry, previous=previous, docs=cleared_docs)
+    assert row["supports_reasoning_effort"] is False
+    assert "reasoning_effort_values" not in row
+    assert row["knowledge_cutoff"] is None

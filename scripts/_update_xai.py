@@ -160,7 +160,10 @@ def fetch_docs_metadata(model_ids: list[str]) -> dict[str, dict]:
     Per-model pages are authoritative.  When a model page omits the
     efforts line, the Reasoning page's summary table fills it in via the
     page's declared aliases.  Models without a page (e.g. grok-build-0.1)
-    get no entry and keep their previous catalog facts.
+    get no entry and keep their previous catalog facts.  Likewise, when
+    a shared source (the Reasoning page or the models overview) cannot
+    be fetched at all, the corresponding key is left out of the entry
+    so the previous fact is retained rather than cleared.
     """
     pages: dict[str, dict] = {}
     for model_id in model_ids:
@@ -176,18 +179,24 @@ def fetch_docs_metadata(model_ids: list[str]) -> dict[str, dict]:
     cutoffs = parse_knowledge_cutoffs(overview, display_to_id) if overview else {}
     out: dict[str, dict] = {}
     for model_id, page in pages.items():
-        efforts = page["reasoning_efforts"]
-        if efforts is None:
-            for key in (model_id, *page["aliases"]):
-                if key in table:
-                    efforts = table[key]
-                    break
-        out[model_id] = {
+        entry: dict = {
             "display_name": page["display_name"],
             "reasoning": page["reasoning"],
-            "reasoning_efforts": efforts,
-            "knowledge_cutoff": cutoffs.get(model_id),
         }
+        # A key is present only when its source was actually fetched:
+        # an absent key means "unknown", and text_row then retains the
+        # previous catalog fact instead of clearing it.  A present None
+        # means the fetched source affirmatively omits the field.
+        if page["reasoning_efforts"] is not None:
+            entry["reasoning_efforts"] = page["reasoning_efforts"]
+        elif reasoning_text is not None:
+            entry["reasoning_efforts"] = next(
+                (table[key] for key in (model_id, *page["aliases"]) if key in table),
+                None,
+            )
+        if overview is not None:
+            entry["knowledge_cutoff"] = cutoffs.get(model_id)
+        out[model_id] = entry
     return out
 
 
@@ -260,8 +269,20 @@ def text_row(
     out_mods = _mods(entry.get("outputModalities"))
     vision = "image" in in_mods
     docs = docs or {}
-    effort_values = docs.get("reasoning_efforts")
+    previous = previous or {}
+    if "reasoning_efforts" in docs:
+        effort_values = docs["reasoning_efforts"]
+    else:
+        # Unknown (no page, or the shared Reasoning page was
+        # unreachable): retain the previous catalog fact.
+        effort_values = previous.get("reasoning_effort_values")
+    if "knowledge_cutoff" in docs:
+        knowledge_cutoff = docs["knowledge_cutoff"]
+    else:
+        knowledge_cutoff = previous.get("knowledge_cutoff")
     reasoning = docs.get("reasoning")
+    if reasoning is None:
+        reasoning = previous.get("supports_reasoning")
     if reasoning is None:
         reasoning = _is_reasoning(mid)
     ctx = int(entry.get("maxPromptLength") or entry.get("contextWindow") or 0)
@@ -311,9 +332,7 @@ def text_row(
     row = {
         "provider": "xai",
         "model_id": mid,
-        "display_name": docs.get("display_name")
-        or (previous or {}).get("display_name")
-        or mid,
+        "display_name": docs.get("display_name") or previous.get("display_name") or mid,
         "context_window": ctx,
         "max_output_tokens": output_limit,
         "input_modalities": in_mods,
@@ -331,7 +350,7 @@ def text_row(
         "supports_google_api": False,
         "supports_fim": False,
         "tokenizer_name": "",
-        "knowledge_cutoff": docs.get("knowledge_cutoff"),
+        "knowledge_cutoff": knowledge_cutoff,
         "deprecated": False,
         "aliases": aliases,
         "license_type": "api",
