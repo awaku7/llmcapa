@@ -1363,11 +1363,13 @@ def reconcile_computer_use(models: list[dict]) -> None:
             )
             model["extra"] = extra
             model.pop("computer_use", None)
-        elif (
-            model_id.startswith("gemini-3")
-            and (model.get("computer_use") or {}).get("source_url")
-            == "https://ai.google.dev/gemini-api/docs/generate-content/computer-use"
-        ):
+        elif (model.get("computer_use") or {}).get(
+            "source_url"
+        ) == "https://ai.google.dev/gemini-api/docs/generate-content/computer-use":
+            # The block came from the guide, and the current guide no
+            # longer lists this model (any generation, not just
+            # gemini-3). Blocks from other sources are custom records
+            # and stay untouched.
             model.pop("computer_use", None)
 
 

@@ -129,3 +129,40 @@ def test_google_catalog_follows_the_current_guide():
     # No longer listed by the guide.
     for model_id in ("gemini-3.7-flash", "gemini-3.5-flash"):
         assert "computer_use" not in by_id[model_id]
+
+
+def test_google_reconcile_clears_stale_guide_blocks_for_any_generation():
+    import _update_google
+
+    guide_url = (
+        "https://ai.google.dev/gemini-api/docs/generate-content/computer-use"
+    )
+    previous_models = metadata._REGISTERED_GOOGLE_MODELS
+    previous_shutdowns = metadata._REGISTERED_GOOGLE_SHUTDOWNS
+    metadata.register_computer_use_models(
+        google=frozenset({"gemini-3.8-flash"}), google_shutdowns={}
+    )
+    try:
+        stale = {
+            "model_id": "gemini-4-carbon",
+            "computer_use": {"supported": True, "source_url": guide_url},
+        }
+        custom = {
+            "model_id": "gemini-4-custom",
+            "computer_use": {
+                "supported": True,
+                "source_url": "https://example.com/custom",
+            },
+        }
+        listed = {"model_id": "gemini-3.8-flash"}
+        _update_google.reconcile_computer_use([stale, custom, listed])
+    finally:
+        metadata._REGISTERED_GOOGLE_MODELS = previous_models
+        metadata._REGISTERED_GOOGLE_SHUTDOWNS = previous_shutdowns
+    # Dropped from the guide: the guide-sourced block is removed even
+    # though the model is not a gemini-3 id.
+    assert "computer_use" not in stale
+    # A block sourced from anywhere else is a custom record and stays.
+    assert custom["computer_use"]["supported"] is True
+    # Still listed: the capability is (re)applied.
+    assert listed["computer_use"]["supported"] is True
