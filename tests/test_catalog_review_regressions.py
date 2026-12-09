@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import _update_deepinfra
 import _update_hf_official_orgs
 import _update_inception
+import _update_tencent
 
 import llmcapa
 
@@ -217,3 +218,108 @@ def test_bundled_olmoearth_image_feature_capabilities() -> None:
     assert model is not None
     assert model.supports("image_input") is True
     assert model.supports("embedding_output") is True
+
+
+INCEPTION_EFFORTS_PAGE = """\
+# Reasoning Efforts
+
+`reasoning_effort` controls how much the model deliberates before answering. It applies to `mercury-3`, `mercury-2.5`, and `mercury-2` on the chat completions endpoint and accepts four values:
+
+| Value | Latency | Best for |
+| - | - | - |
+| `instant` | Lowest | Voice, realtime turns, high-volume automations |
+| `low` | Low | Latency-sensitive chat and tool-calling |
+| `medium` | Balanced | General-purpose use |
+| `high` | Highest | Complex, multi-step reasoning |
+"""
+
+HY3_CARD = """\
+    # reasoning_effort: "no_think" (default, direct response), "low", "high" (deep chain-of-thought)
+    extra_body={"chat_template_kwargs": {"reasoning_effort": "no_think"}},
+"""
+
+
+def test_inception_reasoning_efforts_parse_from_official_page() -> None:
+    efforts = _update_inception.parse_reasoning_efforts(INCEPTION_EFFORTS_PAGE)
+    assert efforts == {
+        "mercury-3": ["instant", "low", "medium", "high"],
+        "mercury-2.5": ["instant", "low", "medium", "high"],
+        "mercury-2": ["instant", "low", "medium", "high"],
+    }
+
+
+def test_inception_reasoning_efforts_parse_fails_closed() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        _update_inception.parse_reasoning_efforts("# Reasoning Efforts\n")
+
+
+def test_inception_chat_entry_uses_derived_reasoning_efforts() -> None:
+    efforts = _update_inception.parse_reasoning_efforts(INCEPTION_EFFORTS_PAGE)
+    record = {"id": "mercury-3", "pricing": {"prompt": 0.0, "completion": 0.0}}
+    model = _update_inception._chat_entry(record, "2026-10-22", efforts)
+    assert model["supports_reasoning"] is True
+    assert model["supports_reasoning_effort"] is True
+    assert model["reasoning_effort_values"] == [
+        "instant",
+        "low",
+        "medium",
+        "high",
+    ]
+    assert (
+        model["extra"]["reasoning_effort_source"]
+        == _update_inception.REASONING_EFFORTS_SOURCE
+    )
+
+    other = _update_inception._chat_entry(
+        {"id": "mercury-decide", "pricing": {"prompt": 0.0, "completion": 0.0}},
+        "2026-10-22",
+        efforts,
+    )
+    assert other["supports_reasoning"] is False
+    assert other["reasoning_effort_values"] is None
+
+
+def test_bundled_inception_efforts_match_official_page() -> None:
+    inception = json.loads(
+        (ROOT / "src/llmcapa/data/inception.json").read_text(encoding="utf-8")
+    )
+    for model_id in ("mercury-2", "mercury-2.5", "mercury-3"):
+        model = next(m for m in inception["models"] if m["model_id"] == model_id)
+        assert model["supports_reasoning"] is True
+        assert model["reasoning_effort_values"] == [
+            "instant",
+            "low",
+            "medium",
+            "high",
+        ]
+
+
+def test_tencent_hy3_efforts_parse_from_model_card(monkeypatch) -> None:
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, _limit):
+            return HY3_CARD.encode("utf-8")
+
+    monkeypatch.setattr(_update_tencent, "urlopen", lambda req, timeout: _Response())
+    assert _update_tencent.fetch_reasoning_efforts("https://example.invalid/card") == [
+        "no_think",
+        "low",
+        "high",
+    ]
+
+
+def test_bundled_tencent_hy3_efforts_match_model_cards() -> None:
+    tencent = json.loads(
+        (ROOT / "src/llmcapa/data/tencent.json").read_text(encoding="utf-8")
+    )
+    for model_id in ("hy3", "hy3-preview"):
+        model = next(m for m in tencent["models"] if m["model_id"] == model_id)
+        assert model["reasoning_effort_values"] == ["no_think", "low", "high"]
+        assert "Tencent-Hunyuan" in model["extra"]["reasoning_effort_source"]

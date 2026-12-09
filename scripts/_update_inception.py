@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import ssl
 from datetime import datetime, timezone
@@ -28,6 +29,9 @@ API_SOURCE = "https://api.inceptionlabs.ai/v1/models"
 MODELS_SOURCE = "https://docs.inceptionlabs.ai/get-started/models"
 STRUCTURED_OUTPUT_SOURCE = (
     "https://docs.inceptionlabs.ai/capabilities/structured-outputs"
+)
+REASONING_EFFORTS_SOURCE = (
+    "https://docs.inceptionlabs.ai/capabilities/reasoning-efforts"
 )
 
 
@@ -64,12 +68,36 @@ def _pricing(api_pricing: dict[str, object]) -> dict[str, object]:
     return pricing
 
 
-def _chat_entry(record: dict[str, object], today: str) -> dict[str, object]:
+def parse_reasoning_efforts(page: str) -> dict[str, list[str]]:
+    """Parse the official Reasoning Efforts page into per-model values.
+
+    The page names the chat models the parameter applies to and lists the
+    accepted values in a table.  Anything unexpected fails closed.
+    """
+    match = re.search(
+        r"It applies to (.+?) on the chat completions endpoint and accepts",
+        page,
+    )
+    if not match:
+        raise ValueError("reasoning efforts page: applies-to sentence not found")
+    model_ids = re.findall(r"`([^`]+)`", match.group(1))
+    values = re.findall(r"^\| `([^`]+)` \|", page, flags=re.MULTILINE)
+    if not model_ids or not values:
+        raise ValueError("reasoning efforts page: models or values not found")
+    return {model_id: list(values) for model_id in model_ids}
+
+
+def _chat_entry(
+    record: dict[str, object],
+    today: str,
+    reasoning_efforts: dict[str, list[str]] | None = None,
+) -> dict[str, object]:
     model_id = str(record["id"])
     features = {str(x) for x in (record.get("supported_features") or [])}
     input_modalities = list(record.get("input_modalities") or ["text"])
     output_modalities = list(record.get("output_modalities") or ["text"])
-    reasoning = model_id in {"mercury-2", "mercury-2.5"}
+    effort_values = (reasoning_efforts or {}).get(model_id)
+    reasoning = effort_values is not None
     extra: dict[str, object] = {
         "official_source": MODELS_SOURCE,
         "official_api_source": API_SOURCE,
@@ -81,6 +109,8 @@ def _chat_entry(record: dict[str, object], today: str) -> dict[str, object]:
         "supported_features": sorted(features),
         "supported_endpoints": ["v1/chat/completions"],
     }
+    if reasoning:
+        extra["reasoning_effort_source"] = REASONING_EFFORTS_SOURCE
     if model_id == "mercury-3":
         # The free-trial token allowance is not the model's token price.
         extra["list_pricing"] = {
@@ -159,7 +189,7 @@ def _chat_entry(record: dict[str, object], today: str) -> dict[str, object]:
         "aliases": [],
         "license_type": "unknown",
         "pricing": pricing,
-        "reasoning_effort_values": ["low", "medium", "high"] if reasoning else None,
+        "reasoning_effort_values": list(effort_values) if reasoning else None,
         "extra": extra,
     }
 
@@ -216,6 +246,9 @@ def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
         if required.lower() not in docs.lower():
             raise RuntimeError(f"official models page missing {required}")
 
+    efforts_page = str(_fetch(REASONING_EFFORTS_SOURCE + ".md"))
+    reasoning_efforts = parse_reasoning_efforts(efforts_page)
+
     payload = _fetch(API_SOURCE, json_response=True)
     records = payload.get("data", []) if isinstance(payload, dict) else []
     if not records:
@@ -223,7 +256,11 @@ def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
 
     old = json.loads(DATA.read_text(encoding="utf-8"))
     old_by_id = {str(row.get("model_id")): row for row in old.get("models", [])}
-    rows = [_chat_entry(record, today) for record in records if record.get("id")]
+    rows = [
+        _chat_entry(record, today, reasoning_efforts)
+        for record in records
+        if record.get("id")
+    ]
     edit_entry = _edit_entry(today)
     apply_context_window_overrides([edit_entry])
     edit_context = int(edit_entry.get("context_window") or 0)

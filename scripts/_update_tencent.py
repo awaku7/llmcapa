@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -13,12 +14,39 @@ INSTALLED = (
     Path(__file__).resolve().parents[1] / "src" / "llmcapa" / "data" / "tencent.json"
 )
 SOURCE = "https://cloud.tencent.com/document/product/1729/97731"
-HY3_REASONING_SOURCE = "https://intl.cloud.tencent.com/document/product/1300/80695"
-HY3_REASONING_EFFORTS = ["low", "medium", "high"]
+HY3_REASONING_SOURCES = {
+    "hy3": "https://raw.githubusercontent.com/Tencent-Hunyuan/Hy3/HEAD/README.md",
+    "hy3-preview": "https://raw.githubusercontent.com/Tencent-Hunyuan/Hy3-preview/HEAD/README.md",
+}
 RULES = {"tencent/hunyuan-a13b-instruct": (0.5, 2.0, "Hunyuan-a13b")}
 
 
+def fetch_reasoning_efforts(url: str) -> list[str]:
+    """Read a Hy3 model card and return its reasoning_effort values.
+
+    The card's quickstart comment enumerates the values in order, e.g.
+    reasoning_effort: "no_think" (default, ...), "low", "high" (...).
+    A card without that enumeration fails closed.
+    """
+    req = Request(url, headers={"User-Agent": "llmcapa-official-updater/1.0"})
+    with urlopen(req, timeout=30) as response:
+        text = response.read(500_000).decode("utf-8", "ignore")
+    match = re.search(
+        r'# reasoning_effort:\s*("[^"]+"(?:\s*\([^)]*\))?\s*,?\s*)+', text
+    )
+    if not match:
+        raise ValueError(f"reasoning_effort enumeration not found in {url}")
+    values = re.findall(r'"([^"]+)"', match.group(0))
+    if len(values) < 2:
+        raise ValueError(f"reasoning_effort enumeration incomplete in {url}")
+    return values
+
+
 def main() -> None:
+    efforts = {
+        model_id: fetch_reasoning_efforts(url)
+        for model_id, url in HY3_REASONING_SOURCES.items()
+    }
     req = Request(SOURCE, headers={"User-Agent": "llmcapa-official-updater/1.0"})
     with urlopen(req, timeout=30) as response:
         text = response.read(500_000).decode("utf-8", "ignore")
@@ -42,9 +70,9 @@ def main() -> None:
             "currency": "CNY",
         }
         extra = model.setdefault("extra", {})
-        if model.get("model_id") in {"hy3", "hy3-preview"}:
-            model["reasoning_effort_values"] = list(HY3_REASONING_EFFORTS)
-            extra["reasoning_effort_source"] = HY3_REASONING_SOURCE
+        if model.get("model_id") in efforts:
+            model["reasoning_effort_values"] = list(efforts[model["model_id"]])
+            extra["reasoning_effort_source"] = HY3_REASONING_SOURCES[model["model_id"]]
         extra.update(
             {
                 "official_source": SOURCE,
@@ -56,11 +84,11 @@ def main() -> None:
         )
         updated += 1
     for model in data.get("models", []):
-        if model.get("model_id") in {"hy3", "hy3-preview"}:
-            model["reasoning_effort_values"] = list(HY3_REASONING_EFFORTS)
-            model.setdefault("extra", {})[
-                "reasoning_effort_source"
-            ] = HY3_REASONING_SOURCE
+        if model.get("model_id") in efforts:
+            model["reasoning_effort_values"] = list(efforts[model["model_id"]])
+            model.setdefault("extra", {})["reasoning_effort_source"] = (
+                HY3_REASONING_SOURCES[model["model_id"]]
+            )
     DATA.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
