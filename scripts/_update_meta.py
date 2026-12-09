@@ -563,9 +563,14 @@ def build() -> tuple[list[dict], dict]:
             input_modalities=(["text"] if mid.startswith("muse-ember-") else None),
         )
         if entry["input"] is None:
-            # Subscription-only model: no token pricing to record.
+            # Subscription-only model (e.g. Muse Wonder Full in the
+            # Muse app): no token pricing to record, and it is not a
+            # Model API model, so no API endpoint or API support flags.
             row.pop("pricing", None)
             row["extra"].pop("cached_input_per_1m", None)
+            row["extra"].pop("endpoints", None)
+            row["supports_chat_completion"] = False
+            row["supports_responses_api"] = False
         if entry["note"]:
             row["extra"]["product_note"] = entry["note"]
         if entry["long_context"] is not None:
