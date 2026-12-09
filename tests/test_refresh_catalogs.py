@@ -191,6 +191,16 @@ def test_resume_accepts_staged_master_table():
     )
 
 
+def test_resume_accepts_staged_retired_models_file():
+    refresh.validate_staged_catalogs(
+        {"scripts/retired_models.json"}, allow_staged_catalogs=True
+    )
+    with pytest.raises(ValueError, match="unrelated staged changes"):
+        refresh.validate_staged_catalogs(
+            {"scripts/unrelated.py"}, allow_staged_catalogs=True
+        )
+
+
 def _run_provider_with_fake_updater(tmp_path, monkeypatch, provider, filename, touched):
     monkeypatch.setattr(refresh, "ROOT", tmp_path)
     data_dir = tmp_path / "src" / "llmcapa" / "data"
@@ -1148,6 +1158,15 @@ def test_validate_allows_removal_when_refresh_marks_model_deprecated():
     refresh.validate_refreshed_catalog(previous, refreshed, set(dropped))
 
 
+def test_validate_allows_newly_deprecated_removal_with_mixed_case_id():
+    # model_index lowercases ids while the drop returns original case.
+    previous = {"models": [_valid_row("Phi-4"), _valid_row("stays")]}
+    refreshed = {"models": [_valid_row("Phi-4", deprecated=True), _valid_row("stays")]}
+    dropped = refresh.drop_deprecated_models(refreshed)
+    assert dropped == ["Phi-4"]
+    refresh.validate_refreshed_catalog(previous, refreshed, set(dropped))
+
+
 def test_validate_rejects_newly_deprecated_removal_without_evidence():
     previous = {"models": [_valid_row("newly-retired"), _valid_row("stays")]}
     refreshed = {"models": [_valid_row("stays")]}
@@ -1207,6 +1226,66 @@ def test_drop_retired_gateway_models_amazon_uses_anthropic_counterpart():
         "anthropic.claude-sonnet-4-6",
         "amazon.nova-2-lite-v1",
     ]
+
+
+def test_run_provider_stages_catalog_changed_only_by_retirement_sweep(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    catalog_path = data_dir / "vercel.json"
+    previous = {
+        "models": [
+            {
+                "model_id": "claude-sonnet-4-5",
+                "context_window": 200000,
+                "max_output_tokens": 64000,
+                "extra": {"native_model_id": "claude-sonnet-4-5"},
+            },
+            {
+                "model_id": "gpt-5.2",
+                "context_window": 400000,
+                "max_output_tokens": 128000,
+                "extra": {"native_model_id": "gpt-5.2"},
+            },
+        ]
+    }
+    catalog_path.write_bytes(refresh.serialize_json(previous).encode("utf-8"))
+    retired_path = tmp_path / "retired_models.json"
+    retired_path.write_text(
+        json.dumps({"anthropic": ["claude-sonnet-4-5"]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(refresh, "RETIRED_MODELS_PATH", retired_path)
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            # The updater leaves the catalog byte-identical.
+            catalog_path.write_text(
+                json.dumps(previous, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return 0
+
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(refresh, "unstaged_files", lambda: set())
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    added = []
+    monkeypatch.setattr(
+        refresh.subprocess, "run", lambda args, **_kwargs: added.append(args)
+    )
+
+    result = refresh.run_provider(
+        "vercel", timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+
+    assert result["status"] == "updated"
+    assert ["git", "add", "--", "src/llmcapa/data/vercel.json"] in added
+    remaining = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert [row["model_id"] for row in remaining["models"]] == ["gpt-5.2"]
 
 
 def test_drop_retired_gateway_models_ignores_other_providers():

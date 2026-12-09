@@ -436,6 +436,9 @@ def validate_refreshed_catalog(
     """
     old = model_index(previous)
     new = model_index(updated)
+    # model_index keys are lowercased; the dropped ids keep their
+    # original case (e.g. "Phi-4"), so compare case-insensitively.
+    allowed = {model_id.lower() for model_id in allowed_removals}
     for model_id, row in new.items():
         for field in ("pricing", "extra"):
             if row.get(field) is not None and not isinstance(row[field], dict):
@@ -448,7 +451,7 @@ def validate_refreshed_catalog(
     for model_id, previous_row in old.items():
         refreshed = new.get(model_id)
         if refreshed is None:
-            if previous_row.get("deprecated") is True or model_id in allowed_removals:
+            if previous_row.get("deprecated") is True or model_id in allowed:
                 # Deprecated rows are dropped on refresh by policy; their
                 # disappearance is the one reviewed removal. The caller
                 # passes the ids this refresh itself dropped (newly
@@ -683,6 +686,7 @@ def validate_staged_catalogs(
     resumable_paths = catalog_paths | {
         "scripts/refresh_catalogs.py",
         MASTERS_RELATIVE_PATH,
+        RETIRED_RELATIVE_PATH,
         "src/llmcapa/registry.py",
         "src/llmcapa/_catalog_index.py",
         "src/llmcapa/_temporary_cache.py",
@@ -822,7 +826,7 @@ def run_provider(
         updated = load_catalog(path)
         retained = retain_unlisted_models(previous, updated)
         fallbacks = preserve_known_capabilities(previous, updated)
-        retired = load_retired_models()
+        retired = load_retired_models(RETIRED_MODELS_PATH)
         dropped_ids = drop_deprecated_models(updated)
         retired_dirty = False
         if dropped_ids:
@@ -857,7 +861,12 @@ def run_provider(
         updated = load_catalog(path)
         validate_refreshed_catalog(previous, updated, set(dropped_ids) | set(swept_ids))
         diff = compare_catalogs(previous, updated)
-        if relative_path in touched and any(diff.values()):
+        if any(diff.values()):
+            # Stage on the final validated diff, not on the updater's
+            # touched set: refresh's own processing (retention, the
+            # retirement sweep) can change a catalog the updater left
+            # byte-identical, and an unstaged write would be rolled
+            # back by the finally block.
             subprocess.run(["git", "add", "--", relative_path], cwd=ROOT, check=True)
         if masters_touched:
             # Stage the master table together with the catalog: the
@@ -869,7 +878,7 @@ def run_provider(
         if retired_dirty:
             # Same staging rule as the master table: an unstaged
             # tombstone file would be rolled back by the finally block.
-            save_retired_models(retired)
+            save_retired_models(retired, RETIRED_MODELS_PATH)
             subprocess.run(
                 ["git", "add", "--", RETIRED_RELATIVE_PATH], cwd=ROOT, check=True
             )
