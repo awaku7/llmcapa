@@ -509,8 +509,17 @@ def fetch_specialty_specs() -> list[dict]:
         return []
     specs: list[dict] = []
     prices = parse_imagine_video_prices(overview)
-    resolutions: list[str] | None = None
+    # The image specs carry the generation guide's resolution list.
+    # Without the guide, a rebuilt spec would erase that confirmed
+    # fact, so image models are left out entirely in that case and
+    # build() retains their previous rows.
+    resolutions: list[str] = []
+    if any(unit == "image" for _, unit in prices.values()):
+        guide = _fetch_docs(IMAGE_GENERATION_SOURCE)
+        resolutions = parse_image_resolutions(guide) if guide else []
     for model_id, (price, unit) in prices.items():
+        if unit == "image" and not resolutions:
+            continue
         page_text = _fetch_docs(MODEL_PAGE.format(model_id=model_id))
         if page_text is None:
             continue
@@ -523,11 +532,7 @@ def fetch_specialty_specs() -> list[dict]:
         extra: dict = {"unit": unit, "source": SOURCE}
         if unit == "image":
             extra["price_per_image"] = price
-            if resolutions is None:
-                guide = _fetch_docs(IMAGE_GENERATION_SOURCE)
-                resolutions = parse_image_resolutions(guide) if guide else []
-            if resolutions:
-                extra["resolutions"] = resolutions
+            extra["resolutions"] = resolutions
         else:
             extra["price_per_second"] = price
         specs.append(
@@ -616,6 +621,11 @@ def specialty_row(
     }
     if spec.get("image") is not None:
         row["image"] = dict(spec["image"])
+    elif previous and previous.get("image") is not None:
+        # The detailed image capabilities are confirmed metadata the
+        # derived spec does not restate; keep the previous block
+        # rather than dropping it on the next run.
+        row["image"] = dict(previous["image"])
     return row
 
 

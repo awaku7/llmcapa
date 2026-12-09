@@ -193,3 +193,35 @@ def test_build_retains_previous_specialty_rows_when_docs_are_unreachable(
 
     models = _update_xai.build()
     assert [m["model_id"] for m in models] == ["grok-tts"]
+
+
+def test_fetch_specialty_specs_skips_image_models_without_the_guide(monkeypatch):
+    pages = {
+        _update_xai.MODELS_OVERVIEW: OVERVIEW,
+        _update_xai.MODEL_PAGE.format(model_id="grok-imagine-image"): IMAGE_PAGE,
+        _update_xai.MODEL_PAGE.format(
+            model_id="grok-imagine-video-1.5-lite"
+        ): VIDEO_LITE_PAGE,
+        # IMAGE_GENERATION_SOURCE absent: the guide cannot be fetched.
+    }
+    _stub_fetch(monkeypatch, pages)
+    specs = {spec["model_id"] for spec in _update_xai.fetch_specialty_specs()}
+    # Image models are left out so build() retains their previous
+    # rows (including the confirmed resolution list); the rest of the
+    # derivation is unaffected.
+    assert "grok-imagine-image" not in specs
+    assert "grok-imagine-video-1.5-lite" in specs
+    assert "grok-tts" in specs
+
+
+def test_specialty_row_retains_previous_image_block():
+    spec = {
+        "model_id": "grok-imagine-image-2.0",
+        "display_name": "Grok Imagine Image 2.0",
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["image"],
+        "extra": {"price_per_image": 0.04, "unit": "image", "source": "x"},
+    }
+    previous = {"image": {"generation": True, "max_outputs": 10}}
+    row = _update_xai.specialty_row(spec, previous=previous)
+    assert row["image"] == {"generation": True, "max_outputs": 10}
