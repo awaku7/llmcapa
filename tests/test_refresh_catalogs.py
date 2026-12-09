@@ -1210,6 +1210,24 @@ def test_drop_retired_gateway_models_openrouter_uses_maker_prefix():
     ]
 
 
+def test_drop_retired_gateway_models_resolves_maker_aliases():
+    catalog = {
+        "models": [
+            {"model_id": "mistralai/mistral-large-2512"},
+            {"model_id": "x-ai/grok-4"},
+            {"model_id": "mistralai/mistral-medium-3-6"},
+        ]
+    }
+    retired = {"mistral": ["mistral-large-2512"], "xai": ["grok-4"]}
+    assert refresh.drop_retired_gateway_models(catalog, "openrouter", retired) == [
+        "mistralai/mistral-large-2512",
+        "x-ai/grok-4",
+    ]
+    assert [row["model_id"] for row in catalog["models"]] == [
+        "mistralai/mistral-medium-3-6"
+    ]
+
+
 def test_drop_retired_gateway_models_amazon_uses_anthropic_counterpart():
     catalog = {
         "models": [

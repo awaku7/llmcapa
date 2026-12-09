@@ -30,6 +30,26 @@ MASTERS_RELATIVE_PATH = "src/llmcapa/_masters.py"
 # Models dropped as deprecated are remembered here, keyed by the catalog
 # that retired them, so gateway catalogs can drop the same models too.
 RETIRED_MODELS_PATH = Path(__file__).with_name("retired_models.json")
+# Gateway catalogs do not always prefix models with the maker's catalog
+# name (OpenRouter uses "mistralai", "x-ai", ...). Resolve those
+# prefixes to catalog names before consulting the retirement records;
+# this mirrors the provider aliases in llmcapa.registry.
+GATEWAY_MAKER_ALIASES = {
+    "alibaba": "qwen",
+    "bedrock": "amazon",
+    "claude": "anthropic",
+    "dashscope": "qwen",
+    "deepseek-ai": "deepseek",
+    "gemini": "google",
+    "google-ai": "google",
+    "grok": "xai",
+    "kimi": "moonshot",
+    "meta-llama": "meta",
+    "mistralai": "mistral",
+    "moonshotai": "moonshot",
+    "open-ai": "openai",
+    "x-ai": "xai",
+}
 RETIRED_RELATIVE_PATH = "scripts/retired_models.json"
 DEFAULT_OUTPUT = ROOT / "outputs" / "catalog_refresh"
 CATALOG_FILENAME_OVERRIDES = {
@@ -216,6 +236,7 @@ def drop_retired_gateway_models(
 
         def is_retired(row: dict[str, Any]) -> bool:
             maker, sep, model_id = row["model_id"].partition("/")
+            maker = GATEWAY_MAKER_ALIASES.get(maker, maker)
             return bool(sep) and model_id in retired.get(maker, [])
 
     elif provider == "amazon":
@@ -830,8 +851,9 @@ def run_provider(
         dropped_ids = drop_deprecated_models(updated)
         retired_dirty = False
         if dropped_ids:
-            retired[provider] = sorted(
-                set(retired.get(provider, [])) | set(dropped_ids)
+            retired_key = Path(catalog_filename(provider)).stem
+            retired[retired_key] = sorted(
+                set(retired.get(retired_key, [])) | set(dropped_ids)
             )
             retired_dirty = True
         swept_ids = drop_retired_gateway_models(updated, provider, retired)

@@ -102,23 +102,24 @@ def test_no_catalog_contains_deprecated_models():
 
 def test_gateway_catalogs_do_not_carry_retired_models():
     # Models retired by their maker (recorded in the tombstone file)
-    # must not linger in the gateway catalogs either.
-    retired = json.loads(
-        (ROOT / "scripts" / "retired_models.json").read_text(encoding="utf-8")
-    )
+    # must not linger in the gateway catalogs either. Run the real
+    # refresh sweep over the bundled catalogs: it must find nothing.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import refresh_catalogs as refresh
+
+    retired = refresh.load_retired_models(ROOT / "scripts" / "retired_models.json")
     data_dir = ROOT / "src" / "llmcapa" / "data"
-
-    vercel = json.loads((data_dir / "vercel.json").read_text(encoding="utf-8"))
-    retired_ids = {mid for ids in retired.values() for mid in ids}
-    for model in vercel["models"]:
-        native = (model.get("extra") or {}).get("native_model_id")
-        assert native not in retired_ids, model["model_id"]
-
-    for name in ("openrouter", "novita", "together", "modellix_media"):
-        catalog = json.loads((data_dir / f"{name}.json").read_text(encoding="utf-8"))
-        for model in catalog["models"]:
-            maker, sep, model_id = model["model_id"].partition("/")
-            assert not sep or model_id not in retired.get(maker, []), (
-                name,
-                model["model_id"],
-            )
+    for provider in (
+        "vercel",
+        "openrouter",
+        "novita",
+        "together",
+        "modellix_media",
+        "amazon",
+    ):
+        catalog = json.loads(
+            (data_dir / f"{provider}.json").read_text(encoding="utf-8")
+        )
+        assert (
+            refresh.drop_retired_gateway_models(catalog, provider, retired) == []
+        ), provider
