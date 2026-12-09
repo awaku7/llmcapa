@@ -113,6 +113,15 @@ def test_series_contexts_parse():
         updater.parse_series_contexts("no sentences")
 
 
+def test_variant_base_resolves_the_full_display_name():
+    current, _deprecated = updater.parse_model_list(MODELS_MARKDOWN)
+    # "Kimi K3" is a prefix of "Kimi K3.1 Pro" ending at the decimal
+    # point; the variant belongs to K3.1 Pro, not to K3.
+    assert updater._variant_bases(current) == {
+        "kimi-k3.1-pro-highspeed": "kimi-k3.1-pro"
+    }
+
+
 def test_build_derives_the_pricing_table_roster():
     rows = {row["model_id"]: row for row in _build()}
     assert set(rows) == {

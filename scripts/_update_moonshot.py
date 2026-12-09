@@ -212,11 +212,17 @@ def _variant_bases(current: dict[str, str]) -> dict[str, str]:
     by_display = {_display_name(model_id): model_id for model_id in current}
     variants: dict[str, str] = {}
     for model_id, description in current.items():
-        match = re.search(
-            r"variant of (Kimi [A-Za-z0-9. ]+?)(?: —| - |,|\.)", description
-        )
-        if match and match.group(1).strip() in by_display:
-            variants[model_id] = by_display[match.group(1).strip()]
+        if "variant of " not in description:
+            continue
+        tail = description.split("variant of ", 1)[1]
+        # Longest first: "Kimi K3.1 Pro" must win over "Kimi K3", whose
+        # name is a prefix that ends at the version's decimal point.
+        for display, base_id in sorted(
+            by_display.items(), key=lambda item: -len(item[0])
+        ):
+            if tail.startswith(display):
+                variants[model_id] = base_id
+                break
     return variants
 
 
