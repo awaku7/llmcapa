@@ -271,7 +271,7 @@ def build() -> list[dict]:
     """Discover current entries from official provider pages; carry unmatched history.
 
     Existing published rows are used only as a metadata cache for exact model
-    IDs. The separate manually curated japanese_legacy_models.json is not read.
+    IDs.
     """
     try:
         previous = json.loads(OUT.read_text(encoding="utf-8")).get("models", [])

@@ -90,7 +90,7 @@ def test_only_documented_unbounded_models_use_explicit_status():
     assert other["extra"]["max_output_tokens_status"] == "not_published"
 
 
-def test_specialty_and_legacy_limits_preserve_previous_facts():
+def test_specialty_limits_preserve_previous_facts():
     updater = _load("update_xai")
     specialty = {
         "model_id": "grok-special",
@@ -106,10 +106,6 @@ def test_specialty_and_legacy_limits_preserve_previous_facts():
     old = updater.specialty_row(specialty, previous=previous)
     assert old["max_output_tokens"] == 12_000
     assert old["extra"]["max_output_tokens_status"] == "retained_previous"
-    legacy = next(entry for entry in updater.LEGACY if entry["model_id"] == "grok-3")
-    old_legacy = updater.legacy_row(legacy, previous=previous)
-    assert old_legacy["max_output_tokens"] == 12_000
-    assert old_legacy["extra"]["max_output_tokens_status"] == "retained_previous"
 
 
 def test_build_preserves_previous_limit_after_docs_refresh(tmp_path, monkeypatch):
@@ -134,7 +130,6 @@ def test_build_preserves_previous_limit_after_docs_refresh(tmp_path, monkeypatch
     monkeypatch.setattr(updater, "load_listmodels", lambda: [_entry()])
     monkeypatch.setattr(updater, "IMAGINE_MODELS", [])
     monkeypatch.setattr(updater, "VOICE_MODELS", [])
-    monkeypatch.setattr(updater, "LEGACY", [])
     [row] = updater.build()
     assert row["max_output_tokens"] == 65_536
     assert row["extra"]["max_output_tokens_status"] == "retained_previous"
