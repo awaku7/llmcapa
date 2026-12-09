@@ -36,30 +36,6 @@ print(
     f"anthropic.json: {anthro_count} models updated with official pricing", flush=True
 )
 
-# ── 2. Update deepseek.json with official pricing ──
-ds_path = os.path.join(DATA, "deepseek.json")
-with open(ds_path, encoding="utf-8") as f:
-    ds = json.load(f)
-
-DS_PRICES = json.loads(
-    (Path(__file__).parent / "metadata" / "ds_prices.json").read_text(encoding="utf-8")
-)
-
-ds_count = 0
-for m in ds["models"]:
-    mid = m["model_id"]
-    if mid in DS_PRICES:
-        inp, out, ctx, mxo = DS_PRICES[mid]
-        m["pricing"] = {"input_per_1m": inp, "output_per_1m": out, "currency": "USD"}
-        m["context_window"] = ctx
-        m["max_output_tokens"] = mxo
-        m["supports_fim"] = True
-        ds_count += 1
-
-with open(ds_path, "w", encoding="utf-8") as f:
-    json.dump(ds, f, ensure_ascii=False, indent=2)
-print(f"deepseek.json: {ds_count} models updated with official pricing", flush=True)
-
 # ── 3. Fix FIM flags for all non-Ollama providers ──
 FIM_PATTERNS = [
     "codegemma",
