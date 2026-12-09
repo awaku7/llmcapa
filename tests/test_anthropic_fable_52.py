@@ -119,6 +119,7 @@ def test_anthropic_refresh_repairs_stale_52_records_and_adds_computer_use(
             "claude-mythos-5-2": ["low", "medium", "high", "xhigh", "max"],
         },
     )
+    monkeypatch.setattr(_update_anthropic, "fetch_compaction_support", dict)
     monkeypatch.setattr(
         _update_anthropic,
         "discover_pricing",
