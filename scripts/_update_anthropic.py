@@ -11,7 +11,11 @@ import json
 import shutil
 from pathlib import Path
 
-from _computer_use_metadata import anthropic_computer_use_capability
+from _computer_use_metadata import (
+    anthropic_computer_use_capability,
+    fetch_anthropic_computer_use_models,
+    register_computer_use_models,
+)
 from _metadata_loader import apply_context_window_overrides, context_window_override
 
 WORKDIR = Path(__file__).resolve().parents[1]
@@ -698,6 +702,7 @@ def build() -> list[dict]:
         raise RuntimeError("Anthropic pricing table not found; refusing to overwrite")
     effort_support = fetch_effort_support()
     compaction_support = fetch_compaction_support()
+    register_computer_use_models(anthropic=fetch_anthropic_computer_use_models())
     previous = {}
     if OUT.exists():
         previous = {
