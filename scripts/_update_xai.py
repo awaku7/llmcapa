@@ -27,6 +27,9 @@ IMAGE_GENERATION_SOURCE = (
     "https://docs.x.ai/developers/model-capabilities/images/generation.md"
 )
 IMAGE_OVERVIEW_SOURCE = "https://docs.x.ai/developers/model-capabilities/imagine.md"
+VIDEO_GENERATION_SOURCE = (
+    "https://docs.x.ai/developers/model-capabilities/video/generation.md"
+)
 
 # Long-context threshold used by xAI text models (docs + ListModels)
 LONG_CTX_THRESHOLD = 200_000
@@ -443,6 +446,31 @@ def parse_image_resolutions(text: str) -> list[str]:
     return [value.upper() for value in re.findall(r"\* `(\d+k)`", section)]
 
 
+def parse_video_resolutions(text: str, model_id: str) -> list[str]:
+    """Parse one video model's supported resolutions from the guide.
+
+    The Resolution section's table lists every value the API offers,
+    and its note names each model's cap ("supports up to 720p",
+    "renders `1080p` natively", "reaches 1080p ... by upscaling").
+    The model's list is the table values at or below the largest
+    resolution its note sentence mentions.  No table or no sentence
+    naming the model yields [], and the caller then retains the
+    previous catalog row instead of guessing.
+    """
+    section = _docs_section(text, "### Resolution")
+    values = sorted({int(v) for v in re.findall(r"\| `(\d+)p` \|", section)})
+    if not values:
+        return []
+    caps: list[int] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", section):
+        if f"`{model_id}`" in sentence:
+            caps += [int(v) for v in re.findall(r"`?(\d+)p`?", sentence)]
+    if not caps:
+        return []
+    cap = max(caps)
+    return [f"{value}p" for value in values if value <= cap]
+
+
 def _specialty_display_name(model_id: str) -> str:
     parts = [
         part if part[0].isdigit() else part.capitalize() for part in model_id.split("-")
@@ -517,9 +545,22 @@ def fetch_specialty_specs() -> list[dict]:
     if any(unit == "image" for _, unit in prices.values()):
         guide = _fetch_docs(IMAGE_GENERATION_SOURCE)
         resolutions = parse_image_resolutions(guide) if guide else []
+    video_guide: str | None = None
+    if any(unit == "second" for _, unit in prices.values()):
+        video_guide = _fetch_docs(VIDEO_GENERATION_SOURCE)
     for model_id, (price, unit) in prices.items():
         if unit == "image" and not resolutions:
             continue
+        video_resolutions: list[str] = []
+        if unit == "second":
+            # Same rule as the image resolutions: without the guide's
+            # per-model statement the spec would erase the confirmed
+            # list, so the model is left to build()'s retention.
+            if video_guide is None:
+                continue
+            video_resolutions = parse_video_resolutions(video_guide, model_id)
+            if not video_resolutions:
+                continue
         page_text = _fetch_docs(MODEL_PAGE.format(model_id=model_id))
         if page_text is None:
             continue
@@ -535,6 +576,7 @@ def fetch_specialty_specs() -> list[dict]:
             extra["resolutions"] = resolutions
         else:
             extra["price_per_second"] = price
+            extra["resolutions"] = video_resolutions
         specs.append(
             {
                 "model_id": model_id,
