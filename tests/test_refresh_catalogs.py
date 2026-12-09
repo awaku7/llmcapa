@@ -1331,6 +1331,21 @@ def test_run_provider_stages_catalog_changed_only_by_retirement_sweep(
     assert [row["model_id"] for row in remaining["models"]] == ["gpt-5.2"]
 
 
+def test_provider_refresh_order_runs_gateways_after_makers():
+    order = refresh.provider_refresh_order(
+        ["vercel", "openai", "amazon", "anthropic", "openrouter", "xai", "novita"]
+    )
+    assert order == [
+        "anthropic",
+        "openai",
+        "xai",
+        "amazon",
+        "novita",
+        "openrouter",
+        "vercel",
+    ]
+
+
 def test_drop_retired_gateway_models_ignores_other_providers():
     catalog = {"models": [{"model_id": "gpt-4o"}]}
     retired = {"openai": ["gpt-4o"]}

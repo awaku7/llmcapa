@@ -998,6 +998,26 @@ def write_reports(
     return summary["totals"]
 
 
+# Providers whose catalogs resell other makers' models. In an
+# all-provider refresh they run last, so the retirement sweep sees
+# every tombstone recorded during the same run (Amazon runs first
+# among them because the other gateways also consume its records).
+GATEWAY_PROVIDER_ORDER = (
+    "amazon",
+    "modellix_media",
+    "novita",
+    "openrouter",
+    "together",
+    "vercel",
+)
+
+
+def provider_refresh_order(providers: list[str]) -> list[str]:
+    gateways = [p for p in GATEWAY_PROVIDER_ORDER if p in providers]
+    makers = sorted(p for p in providers if p not in GATEWAY_PROVIDER_ORDER)
+    return makers + gateways
+
+
 def refresh(
     selected_provider: str,
     timeout_seconds: int,
@@ -1025,7 +1045,9 @@ def refresh(
         raise ValueError(f"unknown provider: {selected_provider}")
 
     providers = (
-        sorted(PROVIDER_SCRIPTS) if selected_provider == "all" else [selected_provider]
+        provider_refresh_order(sorted(PROVIDER_SCRIPTS))
+        if selected_provider == "all"
+        else [selected_provider]
     )
     statuses = []
     for index, provider in enumerate(providers, 1):
