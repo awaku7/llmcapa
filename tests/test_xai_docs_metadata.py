@@ -275,3 +275,43 @@ def test_text_row_retains_previous_facts_when_docs_unknown() -> None:
     assert row["supports_reasoning_effort"] is False
     assert "reasoning_effort_values" not in row
     assert row["knowledge_cutoff"] is None
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return self._body
+
+
+def test_fetch_docs_retries_incomplete_reads(monkeypatch) -> None:
+    import http.client
+
+    calls = {"n": 0}
+
+    def flaky_urlopen(req, timeout=0, context=None):  # noqa: ANN001, ANN202
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise http.client.IncompleteRead(b"# Grok 4.7\n\n**Model name", None)
+        return _FakeResponse(b"# Grok 4.7\n")
+
+    monkeypatch.setattr(_update_xai, "urlopen", flaky_urlopen)
+    assert _update_xai._fetch_docs("https://example.invalid/page.md") == "# Grok 4.7\n"
+    assert calls["n"] == 3
+
+
+def test_fetch_docs_gives_up_on_persistent_incomplete_reads(monkeypatch) -> None:
+    import http.client
+
+    def always_incomplete(req, timeout=0, context=None):  # noqa: ANN001, ANN202
+        raise http.client.IncompleteRead(b"prefix only", None)
+
+    monkeypatch.setattr(_update_xai, "urlopen", always_incomplete)
+    assert _update_xai._fetch_docs("https://example.invalid/page.md") is None

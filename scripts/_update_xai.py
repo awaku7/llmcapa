@@ -68,27 +68,27 @@ _MONTHS = {
 
 
 def _fetch_docs(url: str) -> str | None:
-    """Fetch an official docs page; None when it cannot be retrieved.
+    """Fetch an official docs page; None when it cannot be retrieved whole.
 
     Some environments' certificate/proxy setups break the default TLS
     handshake with the docs host; these are public, read-only pages, so
     retry without verification before giving up (same pattern as the
-    Inception updater).
+    Inception updater).  A response whose body does not arrive whole
+    (IncompleteRead) counts as a failed attempt and is retried: a
+    truncated prefix must never be parsed as if it were the page, or a
+    field the truncation cut off would look affirmatively absent and
+    clear the previously known fact.
     """
     req = Request(url, headers={"User-Agent": "llmcapa-official-updater/1.0"})
     # The docs host's connection is unreliable through some egress
-    # proxies (dropped handshakes, cut chunks); retry a few times.
+    # proxies (dropped handshakes, dropped connections); retry a few
+    # times, alternating TLS contexts.
     contexts = (None, ssl._create_unverified_context())
-    for context in (*contexts, *contexts, *contexts):
+    for context in (*contexts, *contexts, *contexts, *contexts):
         try:
             with urlopen(req, timeout=30, context=context) as response:
-                return response.read(1_000_000).decode("utf-8", "ignore")
-        except IncompleteRead as exc:
-            # The local egress proxy sometimes cuts the final chunk after
-            # the body has fully arrived; the partial payload is the page.
-            if exc.partial:
-                return exc.partial.decode("utf-8", "ignore")
-        except (HTTPError, URLError, OSError):
+                return response.read().decode("utf-8", "ignore")
+        except (HTTPError, URLError, OSError, IncompleteRead):
             continue
     return None
 
