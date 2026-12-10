@@ -144,12 +144,17 @@ def test_particle_ai_parser_reads_its_official_inventory_and_peak_prices():
 | Model ID | `glm-5.3-flash` |
 | Context window | 1,048,576 tokens |
 | Output ceiling | Explicit output limits above 1,048,576 tokens are clamped to 1,048,576 |
+## kimi-k3.1-pro
+| Public model ID | `moonshotai/kimi-k3.1-pro` |
+| Context window | 1,048,576 tokens |
+| Output ceiling | Explicit output limits above 1,048,576 tokens are clamped to 1,048,576 |
 """
     pricing_markdown = r"""| Model | Input (uncached) | Cached input | Output |
 | - | - | - | - |
 | `particle-1` | \$0.25 | \$0.03 | \$1.00 |
 | `deepseek-v41-flash-1017` | \$0.25 | \$0.03 | \$1.00 |
 | `glm-5.3-flash` | \$0.12 | \$0.03 | \$0.40 |
+| `kimi-k3.1-pro` | \$2.28 | \$0.23 | \$11.39 |
 """
 
     models = updater.parse_inventory(
@@ -161,6 +166,7 @@ def test_particle_ai_parser_reads_its_official_inventory_and_peak_prices():
         "particle-ai/particle-1",
         "deepseek-ai/deepseek-v41-flash-1017",
         "glm-5.3-flash",
+        "moonshotai/kimi-k3.1-pro",
     }
     assert by_id["particle-ai/particle-1"]["context_window"] == 1_048_576
     assert by_id["particle-ai/particle-1"]["max_output_tokens"] == 1_048_576
@@ -181,6 +187,41 @@ def test_particle_ai_parser_reads_its_official_inventory_and_peak_prices():
         by_id["particle-ai/particle-1"]["extra"]["off_peak_pricing"]["input_per_1m"]
         == 0.125
     )
+    assert by_id["moonshotai/kimi-k3.1-pro"]["reasoning_effort_values"] == [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+    ]
+
+
+def test_particle_ai_live_pricing_json_is_mapped_by_model_id():
+    updater = _load_provider_update("particle-ai")
+    response = """{"prices":[
+      {"model":"particle-1","period":"standard","cachedInputUsdPerMillion":0.03,"inputUsdPerMillion":0.07,"outputUsdPerMillion":0.5},
+      {"model":"deepseek-v41-flash-1017","period":"standard","cachedInputUsdPerMillion":0.003,"inputUsdPerMillion":0.05,"outputUsdPerMillion":0.9},
+      {"model":"glm-5.3-flash","period":"standard","cachedInputUsdPerMillion":0.02,"inputUsdPerMillion":0.11,"outputUsdPerMillion":0.6},
+      {"model":"kimi-k3.1-pro","period":"standard","cachedInputUsdPerMillion":0.23,"inputUsdPerMillion":2.28,"outputUsdPerMillion":11.39},
+      {"model":"particle-1","period":"off_peak","cachedInputUsdPerMillion":0.015,"inputUsdPerMillion":0.035,"outputUsdPerMillion":0.25}
+    ],"skuPrices":[]}"""
+
+    prices = updater.parse_prices(response)
+
+    assert set(prices) == {
+        "particle-1",
+        "deepseek-v41-flash-1017",
+        "glm-5.3-flash",
+        "kimi-k3.1-pro",
+    }
+    assert prices["particle-1"] == {
+        "input_per_1m": 0.07,
+        "cached_input_per_1m": 0.03,
+        "output_per_1m": 0.5,
+    }
 
 
 def test_vllm_catalog_derives_static_records_from_huggingface_metadata():

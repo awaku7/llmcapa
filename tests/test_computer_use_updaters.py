@@ -515,7 +515,6 @@ def test_reconciled_catalog_reports_provider_specific_computer_use(monkeypatch):
         ("anthropic.claude-opus-5-5", "amazon"),
         ("gemini-3.8-flash", "google"),
         ("gemini-3.8-flash", "vertex-ai"),
-        ("computer-use-preview", "azure-openai"),
         ("gpt-5.4", "azure-openai"),
         ("qwen3-vl:8b", "ollama"),
         ("muse-spark-1.1", "meta"),
@@ -529,4 +528,6 @@ def test_reconciled_catalog_reports_provider_specific_computer_use(monkeypatch):
         registry.get("gemini-2.5-computer-use-preview-10-2025", "google")
     with pytest.raises(llmcapa.ModelNotFoundError):
         registry.get("computer-use-preview", "openai")
+    with pytest.raises(llmcapa.ModelNotFoundError):
+        registry.get("computer-use-preview", "azure-openai")
     assert registry.get("qwen3-vl:8b", "ollama").computer_use.native is False

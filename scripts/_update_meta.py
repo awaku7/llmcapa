@@ -190,9 +190,10 @@ def parse_product_page(text: str) -> dict[str, dict]:
                 prices.append(None if line == "-" else float(line[1:]))
             elif line:
                 notes.append(line)
-        if context is None and not prices:
-            # A bare model mention outside the table (e.g. a footer
-            # link rendered as text), not a pricing row.
+        if context is None and len(prices) < 3:
+            # Other product-page tables (e.g. per-hour audio pricing) are
+            # interleaved after the token table. They are handled separately,
+            # so do not parse them as incomplete token-price rows.
             return
         if context is None or len(prices) != 3:
             raise ValueError(f"product page row for {current} is incomplete")

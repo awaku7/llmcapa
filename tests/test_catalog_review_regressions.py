@@ -255,6 +255,26 @@ def test_inception_reasoning_efforts_parse_fails_closed() -> None:
         _update_inception.parse_reasoning_efforts("# Reasoning Efforts\n")
 
 
+def test_inception_api_omission_does_not_mark_model_deprecated() -> None:
+    previous = {
+        "mercury-2": {
+            "model_id": "mercury-2",
+            "deprecated": False,
+            "extra": {"official_spec_refresh": "parsed_official_api"},
+        }
+    }
+    rows = [{"model_id": "mercury-3", "deprecated": False}]
+
+    retained = _update_inception.retain_unlisted_models(
+        rows, previous, checked_at="2026-12-10"
+    )
+
+    omitted = next(row for row in retained if row["model_id"] == "mercury-2")
+    assert omitted["deprecated"] is False
+    assert omitted["extra"]["not_listed_in_current_provider_api"] is True
+    assert omitted["extra"]["provider_api_checked_at"] == "2026-12-10"
+
+
 def test_inception_chat_entry_uses_derived_reasoning_efforts() -> None:
     efforts = _update_inception.parse_reasoning_efforts(INCEPTION_EFFORTS_PAGE)
     record = {"id": "mercury-3", "pricing": {"prompt": 0.0, "completion": 0.0}}

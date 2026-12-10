@@ -198,8 +198,9 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
     assert particle.model_id == "particle-ai/particle-1"
     assert particle.context_window == 1_048_576
     assert particle.max_output_tokens == 1_048_576
-    assert particle.pricing["input_per_1m"] == 0.25
-    assert particle.extra["cached_input_per_1m"] == 0.03
+    assert particle.pricing["currency"] == "USD"
+    assert isinstance(particle.pricing["input_per_1m"], (int, float))
+    assert isinstance(particle.extra["cached_input_per_1m"], (int, float))
     assert llmcapa.get("particle-1", provider="particle").model_id == (
         "particle-ai/particle-1"
     )
@@ -209,6 +210,7 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
         "particle-ai/particle-1",
         "deepseek-ai/deepseek-v41-flash-1017",
         "glm-5.3-flash",
+        "moonshotai/kimi-k3.1-pro",
     }
     assert "particle-ai" in llmcapa.providers()
 

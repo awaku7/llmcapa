@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,12 +19,14 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "src" / "llmcapa" / "data" / "particle-ai.json"
 MODELS_SOURCE = "https://docs.particle.ai/models"
 MODELS_URL = MODELS_SOURCE + ".md"
-PRICING_SOURCE = "https://docs.particle.ai/usage-billing"
-PRICING_URL = PRICING_SOURCE + ".md"
+PRICING_SOURCE = "https://particle.ai/pricing"
+# The public pricing page loads its current standard rates from this official
+# JSON endpoint. The values are dynamic, unlike the usage-billing guide.
+PRICING_URL = "https://platform.particle.ai/api/pricing?scope=public"
 BASE_URL = "https://api.particle.ai/v1"
 RESPONSES_URL = "wss://api.particle.ai/v1/responses"
 
-# These are the three production entries in Particle's official model catalog.
+# These are the production entries in Particle's official model catalog.
 # This catalog is scoped to the Particle Inference API, so it may contain
 # models also offered by their original labs or other inference services.
 MODEL_SPECS: tuple[dict[str, Any], ...] = (
@@ -81,6 +84,25 @@ MODEL_SPECS: tuple[dict[str, Any], ...] = (
         "tool_calling_status": "supported",
         "off_peak_factor": 0.5,
     },
+    {
+        "model_id": "moonshotai/kimi-k3.1-pro",
+        "pricing_id": "kimi-k3.1-pro",
+        "display_name": "Kimi K3.1 Pro",
+        "aliases": ["kimi-k3.1-pro"],
+        "reasoning_effort_values": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+        ],
+        "reasoning_can_be_disabled": True,
+        "tool_calling_status": "supported",
+        "off_peak_factor": 0.5,
+    },
 )
 
 
@@ -89,9 +111,45 @@ def _table_cells(line: str) -> list[str]:
 
 
 def parse_prices(markdown: str) -> dict[str, dict[str, float]]:
-    """Parse Particle's official peak input/cache/output prices."""
+    """Parse official standard rates from live JSON or legacy Markdown."""
     accepted = {str(spec["pricing_id"]) for spec in MODEL_SPECS}
     result: dict[str, dict[str, float]] = {}
+    try:
+        payload = json.loads(markdown)
+    except json.JSONDecodeError:
+        payload = None
+    if payload is not None:
+        if not isinstance(payload, dict) or not isinstance(payload.get("prices"), list):
+            raise ValueError(
+                "Particle public pricing endpoint returned an invalid payload"
+            )
+        for row in payload["prices"]:
+            if not isinstance(row, dict) or row.get("period") != "standard":
+                continue
+            model_id = str(row.get("model") or "")
+            if model_id not in accepted:
+                continue
+            fields = {
+                "input_per_1m": row.get("inputUsdPerMillion"),
+                "cached_input_per_1m": row.get("cachedInputUsdPerMillion"),
+                "output_per_1m": row.get("outputUsdPerMillion"),
+            }
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or value < 0
+                for value in fields.values()
+            ):
+                raise ValueError(f"Particle pricing row is invalid for {model_id}")
+            result[model_id] = {key: float(value) for key, value in fields.items()}
+        missing = accepted - result.keys()
+        if missing:
+            raise ValueError(
+                "Particle public pricing endpoint is missing models: "
+                f"{sorted(missing)}"
+            )
+        return result
+
     for line in markdown.splitlines():
         if not line.lstrip().startswith("|"):
             continue

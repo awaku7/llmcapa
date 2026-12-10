@@ -190,6 +190,21 @@ def test_meta_product_page_parser_fails_closed() -> None:
         )
 
 
+def test_meta_product_page_ignores_non_token_hourly_price_rows() -> None:
+    text = """Models and pricing
+muse-spark-1.3
+1M
+$1.25
+$0.15
+$4.25
+muse-voice-transcribe-1.0
+$3.00
+$0.18
+"""
+    entries = _update_meta.parse_product_page(text)
+    assert set(entries) == {"muse-spark-1.3"}
+
+
 def test_meta_product_display_names() -> None:
     assert (
         _update_meta._product_display_name("muse-wonder-full-1.0")

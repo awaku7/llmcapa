@@ -239,6 +239,31 @@ def _edit_entry(today: str) -> dict[str, object]:
     }
 
 
+def retain_unlisted_models(
+    rows: list[dict[str, object]],
+    old_by_id: dict[str, dict[str, object]],
+    *,
+    checked_at: str,
+) -> list[dict[str, object]]:
+    """Keep API-omitted records without treating omission as retirement.
+
+    The models API is a current listing, not a deprecation feed. Preserve the
+    last known record and flag it as unlisted; only explicit provider metadata
+    should change its deprecated status.
+    """
+    official_ids = {str(row["model_id"]) for row in rows}
+    for model_id, previous in old_by_id.items():
+        if model_id in official_ids:
+            continue
+        retained = dict(previous)
+        extra = dict(retained.get("extra") or {})
+        extra["not_listed_in_current_provider_api"] = True
+        extra["provider_api_checked_at"] = checked_at
+        retained["extra"] = extra
+        rows.append(retained)
+    return rows
+
+
 def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
     today = datetime.now(timezone.utc).date().isoformat()
     docs = str(_fetch(MODELS_SOURCE))
@@ -270,18 +295,8 @@ def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
             "next_edit": edit_context,
         }
     rows.append(edit_entry)
-    official_ids = {str(row["model_id"]) for row in rows}
-
-    # Retain previously known records as deprecated rather than silently
-    # deleting them if Inception removes a model from the public endpoint.
-    for model_id, previous in old_by_id.items():
-        if model_id not in official_ids:
-            previous = dict(previous)
-            previous["deprecated"] = True
-            previous.setdefault("extra", {})[
-                "official_spec_refresh"
-            ] = "not_returned_by_official_api"
-            rows.append(previous)
+    # Omission from a current-listing endpoint is not proof of retirement.
+    retain_unlisted_models(rows, old_by_id, checked_at=today)
 
     rows.sort(key=lambda row: str(row["model_id"]).lower())
     summary = {
