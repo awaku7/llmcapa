@@ -9,9 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import _update_anthropic  # noqa: E402
+import _update_anthropic
 
-import llmcapa  # noqa: E402
+import llmcapa
 
 PDF_PAGE = """---
 title: PDF support
