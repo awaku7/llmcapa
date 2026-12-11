@@ -73,6 +73,7 @@ def anthropic_tool_search_support(model_id: str) -> bool | None:
 # by hand (a hand-written list is how "adaptive" -- a thinking mode, not an
 # effort level -- once landed in claude-fable-5's values).
 EFFORT_SOURCE = "https://platform.claude.com/docs/en/build-with-claude/effort"
+PDF_SOURCE = "https://platform.claude.com/docs/en/build-with-claude/pdf-support"
 COMPACTION_THRESHOLD_SOURCE = (
     "https://platform.claude.com/docs/en/build-with-claude/compaction-threshold"
 )
@@ -178,6 +179,42 @@ def parse_compaction_models(markdown: str) -> set[str]:
     if not models:
         raise ValueError("compaction supportedModels list is empty")
     return models
+
+
+def parse_pdf_models(markdown: str) -> set[str]:
+    """Model ids from the PDF support page's frontmatter supportedModels.
+
+    Same machine-readable list as the compaction pages; fails closed
+    (ValueError) when it is missing or empty.
+    """
+    try:
+        return parse_compaction_models(markdown)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("compaction", "PDF support")) from None
+
+
+def fetch_pdf_support(fetcher=None) -> set[str]:
+    """Models the official PDF support page lists (PDF document input)."""
+    fetch_fn = fetcher or fetch
+    return parse_pdf_models(fetch_fn(PDF_SOURCE + ".md"))
+
+
+def apply_pdf_support(model: dict, support: set[str]) -> None:
+    """Mark PDF document input as the ``file`` input modality.
+
+    The page names dated snapshot ids that the catalog carries as aliases
+    of the bare record, so aliases match too. A record the page does not
+    list loses a ``file`` modality, like the compaction derivation.
+    """
+    ids = {str(model.get("model_id", ""))}
+    ids.update(str(alias) for alias in model.get("aliases") or [])
+    modalities = list(model.get("input_modalities") or ["text"])
+    if ids & support:
+        if "file" not in modalities:
+            modalities.append("file")
+    else:
+        modalities = [m for m in modalities if m != "file"]
+    model["input_modalities"] = modalities
 
 
 def fetch_compaction_support(fetcher=None) -> dict[str, list[str]]:
@@ -675,6 +712,7 @@ def build() -> list[dict]:
         raise RuntimeError("Anthropic pricing table not found; refusing to overwrite")
     effort_support = fetch_effort_support()
     compaction_support = fetch_compaction_support()
+    pdf_support = fetch_pdf_support()
     register_computer_use_models(anthropic=fetch_anthropic_computer_use_models())
     previous = {}
     if OUT.exists():
@@ -770,6 +808,9 @@ def build() -> list[dict]:
     # compaction pages, applied last for the same reason as effort.
     for model in models:
         apply_compaction_support(model, compaction_support)
+    # PDF document input comes from the official PDF support page.
+    for model in models:
+        apply_pdf_support(model, pdf_support)
     return dedupe_model_ids(models)
 
 

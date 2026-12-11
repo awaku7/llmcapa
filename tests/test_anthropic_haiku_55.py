@@ -161,6 +161,7 @@ def test_anthropic_refresh_reconciles_stale_haiku_55_data(monkeypatch, tmp_path)
         lambda: {"claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"]},
     )
     monkeypatch.setattr(_update_anthropic, "fetch_compaction_support", dict)
+    monkeypatch.setattr(_update_anthropic, "fetch_pdf_support", set)
     monkeypatch.setattr(
         _update_anthropic,
         "fetch_anthropic_computer_use_models",
