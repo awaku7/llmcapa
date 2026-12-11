@@ -12,6 +12,7 @@ EXPECTED_LIQUID_MODELS = {
     "d1-ultra",
     "d1.2",
     "d1.2-ultra",
+    "d1.3-ultra",
 }
 
 
@@ -72,7 +73,7 @@ def test_liquid_open_models_have_documented_context_and_modalities():
     assert d1_2b.extra["parameters"] == 1_920_000_000
 
     assert omni_2b.context_window == 131072
-    assert omni_2b.input_modalities == ["text", "image", "audio"]
+    assert set(omni_2b.input_modalities) == {"text", "image", "audio"}
     assert omni_2b.extra["parameters"] == 2_170_000_000
 
     assert d1.context_window == 32768
