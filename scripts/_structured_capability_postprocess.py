@@ -136,7 +136,14 @@ def apply(data_dir: Path = DEFAULT_DATA) -> dict[str, int]:
                 if type(stored) is int:
                     stored = resolve_profile_ref(key, stored)
                 old = dict(stored or {})
-                merged = {**old, **value}
+                if old.get("status") == "documented" and key not in overrides:
+                    # Documented metadata is stated by official docs and
+                    # written by the provider updaters; generic inference
+                    # must not replace its fields, only fill the gaps it
+                    # does not state.  An explicit override still wins.
+                    merged = {**value, **old}
+                else:
+                    merged = {**old, **value}
                 merged["checked_at"] = datetime.now(timezone.utc).date().isoformat()
                 if merged != old:
                     record[key] = merged
