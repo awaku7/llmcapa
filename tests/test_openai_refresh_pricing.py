@@ -209,3 +209,52 @@ Output modalities: text
     record = updater.detail("/api/docs/models/gpt-5.2.md")
 
     assert record["input_modalities"] == ["text", "image", "file"]
+
+
+def test_standard_section_wins_over_fast_and_ultrafast_tiers():
+    text = """### Standard pricing data
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-5.2 | $1.75 | $14.00 | $0.175 |
+
+### Fast pricing data
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-5.2 | $3.50 | $28.00 | $0.35 |
+
+### Ultrafast pricing data
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-5.2 | $7.00 | $56.00 | $0.70 |
+
+### Batch pricing data
+"""
+    section = updater.standard_pricing_section(text)
+    assert updater.parse_pricing_table(section)["gpt-5.2"] == {
+        "input_per_1m": 1.75,
+        "output_per_1m": 14.0,
+        "cached_input_per_1m": 0.175,
+    }
+
+
+def test_wide_table_uses_short_context_columns_and_captures_long_rates():
+    text = """| Model | Short context input | Short context output | Short context cached input | Long context input | Long context output | Long context cached input |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpt-6.2-sol | $2.00 | $10.00 | $0.10 | $4.00 | $15.00 | $0.20 |
+| gpt-5.4 (<272K context length) | $2.50 | $15.00 | $0.25 | $5.00 | $22.50 | $0.50 |
+"""
+    parsed = updater.parse_pricing_table(text)
+    assert parsed["gpt-6.2-sol"] == {
+        "input_per_1m": 2.0,
+        "output_per_1m": 10.0,
+        "cached_input_per_1m": 0.1,
+        "long_input_per_1m": 4.0,
+        "long_output_per_1m": 15.0,
+        "long_cached_input_per_1m": 0.2,
+    }
+    # The "(<272K context length)" annotation is not part of the model id.
+    assert parsed["gpt-5.4"]["input_per_1m"] == 2.5
+    assert parsed["gpt-5.4"]["long_output_per_1m"] == 22.5

@@ -32,6 +32,9 @@ DATA = ROOT / "src" / "llmcapa" / "data" / "openai.json"
 # reasoning.effort values.
 MODELS_URL = "https://developers.openai.com/api/docs/models/all.md"
 PRICING_URL = "https://developers.openai.com/api/docs/pricing.md"
+# The pricing page defines the wide-table tiers as "Short context:
+# <=272K input tokens. Long context: >272K input tokens."
+LONG_CONTEXT_THRESHOLD_TOKENS = 272_000
 BASE = "https://developers.openai.com"
 LIFE_SCIENCES_SOURCE = PRICING_URL.removesuffix(".md")
 LIFE_SCIENCES_ACCESS_URL = "https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research"
@@ -278,12 +281,23 @@ def parse_pricing_table(markdown: str) -> dict[str, dict[str, float]]:
             ]
             header = {}
             for index, value in enumerate(normalized):
-                if "cached" in value and "input" in value:
-                    header["cached_input_per_1m"] = index
+                if "long" in value and "cached" in value and "input" in value:
+                    key = "long_cached_input_per_1m"
+                elif "long" in value and "input" in value:
+                    key = "long_input_per_1m"
+                elif "long" in value and "output" in value:
+                    key = "long_output_per_1m"
+                elif "cached" in value and "input" in value:
+                    key = "cached_input_per_1m"
                 elif "input" in value:
-                    header["input_per_1m"] = index
+                    key = "input_per_1m"
                 elif "output" in value:
-                    header["output_per_1m"] = index
+                    key = "output_per_1m"
+                else:
+                    continue
+                # A repeated column group must not replace the first
+                # (short-context) mapping already recorded for a slot.
+                header.setdefault(key, index)
             header["columns"] = len(columns)
             continue
         if not all(key in header for key in ("input_per_1m", "output_per_1m")):
@@ -301,14 +315,40 @@ def parse_pricing_table(markdown: str) -> dict[str, dict[str, float]]:
         if input_rate is None or output_rate is None:
             continue
 
-        name = columns[0].strip("` ")
+        # Rows may carry an annotation such as "(<272K context length)";
+        # the catalog id is the bare model name.
+        name = re.sub(r"\s*\([^)]*\)\s*$", "", columns[0].strip("` "))
         rates = {"input_per_1m": input_rate, "output_per_1m": output_rate}
         if "cached_input_per_1m" in header:
             cached_rate = rate_at(columns, header["cached_input_per_1m"])
             if cached_rate is not None:
                 rates["cached_input_per_1m"] = cached_rate
+        for key in (
+            "long_input_per_1m",
+            "long_output_per_1m",
+            "long_cached_input_per_1m",
+        ):
+            if key in header:
+                long_rate = rate_at(columns, header[key])
+                if long_rate is not None:
+                    rates[key] = long_rate
         result[name] = rates
     return result
+
+
+def standard_pricing_section(markdown: str) -> str:
+    """Return the Standard pricing section of the official pricing page.
+
+    The page also publishes Fast and Ultrafast tables listing the same
+    models at premium rates; headline catalog prices are the Standard
+    ones.  Pages without the tier headings fall back to everything
+    before the Batch section, as before.
+    """
+    if "### Standard pricing data" in markdown:
+        return markdown.split("### Standard pricing data", 1)[1].split(
+            "### Fast pricing data", 1
+        )[0]
+    return markdown.split("### Batch pricing data", 1)[0]
 
 
 def prices(markdown: str) -> dict[str, tuple[float, float]]:
@@ -467,9 +507,7 @@ def apply_server_compaction(models: list[dict]) -> None:
 def main() -> None:
     index = fetch(MODELS_URL)
     pricing_markdown = fetch(PRICING_URL)
-    pricing = parse_pricing_table(
-        pricing_markdown.split("### Batch pricing data", 1)[0]
-    )
+    pricing = parse_pricing_table(standard_pricing_section(pricing_markdown))
     life_sciences_models = parse_life_sciences_models(pricing_markdown)
     links, deprecated_paths = parse_model_index(index)
     current = json.loads(DATA.read_text(encoding="utf-8"))
@@ -540,6 +578,16 @@ def main() -> None:
             if "cached_input_per_1m" in rate:
                 entry.setdefault("extra", {})["cached_input_per_1m"] = rate[
                     "cached_input_per_1m"
+                ]
+            if "long_input_per_1m" in rate and "long_output_per_1m" in rate:
+                entry["pricing"]["long_input_per_1m"] = rate["long_input_per_1m"]
+                entry["pricing"]["long_output_per_1m"] = rate["long_output_per_1m"]
+                entry["pricing"][
+                    "prompt_length_threshold_tokens"
+                ] = LONG_CONTEXT_THRESHOLD_TOKENS
+            if "long_cached_input_per_1m" in rate:
+                entry.setdefault("extra", {})["long_cached_input_per_1m"] = rate[
+                    "long_cached_input_per_1m"
                 ]
         else:
             # The pricing page may omit older models. Keep documented
