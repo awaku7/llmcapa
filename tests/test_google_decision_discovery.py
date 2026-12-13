@@ -99,7 +99,7 @@ POST https://generativelanguage.googleapis.com/v1beta/decisions
     assert record["model_id"] == "gemini-decision-1"
     assert record["context_window"] == 262144
     assert record["max_output_tokens"] == 0
-    assert record["input_modalities"] == ["text", "image", "audio", "video"]
+    assert record["input_modalities"] == ["text", "image", "audio", "video", "file"]
     assert record["output_modalities"] == ["decision"]
     assert record["pricing"]["input_per_1m"] == 0.1
     assert record["pricing"]["output_per_1m"] == 0.0
@@ -111,6 +111,30 @@ POST https://generativelanguage.googleapis.com/v1beta/decisions
         "https://generativelanguage.googleapis.com/v1beta/decisions"
     ]
     assert record["document"]["input_formats"] == ["pdf"]
+    assert record["document"]["max_input_bytes"] == updater.DOCUMENT_MAX_INPUT_BYTES
+    assert record["document"]["max_pages"] == updater.DOCUMENT_MAX_PAGES
+    assert record["document"]["extra"] == {
+        "limits_source": updater.DOCUMENT_PROCESSING_SOURCE
+    }
+
+
+def test_document_input_omission_restores_file_modality():
+    flash = {
+        "model_id": "gemini-2.5-flash",
+        "input_modalities": ["text", "image", "audio", "video"],
+    }
+    batch = {
+        "model_id": "gemini-2.5-flash:batch",
+        "input_modalities": ["text", "image", "audio", "video"],
+    }
+    other = {"model_id": "gemini-2.5-pro", "input_modalities": ["text", "image"]}
+
+    for record in (flash, batch, other):
+        updater.apply_document_input_omission(record)
+
+    assert flash["input_modalities"] == ["text", "image", "audio", "video", "file"]
+    assert batch["input_modalities"] == ["text", "image", "audio", "video", "file"]
+    assert other["input_modalities"] == ["text", "image"]
 
 
 def test_discover_prices_from_current_google_markdown_page():

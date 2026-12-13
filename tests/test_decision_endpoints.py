@@ -39,7 +39,7 @@ def test_google_gemini_decision_model_has_decisions_endpoint_and_metadata():
     assert cap.provider == "google"
     assert cap.context_window == 262144
     assert cap.max_output_tokens == 0
-    assert cap.input_modalities == ["text", "image", "audio", "video"]
+    assert cap.input_modalities == ["text", "image", "audio", "video", "file"]
     assert cap.output_modalities == ["decision"]
     assert cap.supports("decision_output") is True
     assert cap.supports_chat_completion is False

@@ -164,6 +164,15 @@ def test_anthropic_refresh_reconciles_stale_haiku_55_data(monkeypatch, tmp_path)
     monkeypatch.setattr(_update_anthropic, "fetch_pdf_support", set)
     monkeypatch.setattr(
         _update_anthropic,
+        "fetch_pdf_limits",
+        lambda: {
+            "max_request_mb": 128,
+            "max_pages": 600,
+            "max_pages_small_context": 100,
+        },
+    )
+    monkeypatch.setattr(
+        _update_anthropic,
         "fetch_anthropic_computer_use_models",
         lambda: {
             "toolset": frozenset(
