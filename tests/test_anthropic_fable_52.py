@@ -103,7 +103,11 @@ def test_anthropic_refresh_repairs_stale_52_records_and_adds_computer_use(
     monkeypatch.setattr(
         _update_anthropic,
         "fetch_pdf_limits",
-        lambda: {"max_request_mb": 128, "max_pages": 600, "max_pages_small_context": 100},
+        lambda: {
+            "max_request_mb": 128,
+            "max_pages": 600,
+            "max_pages_small_context": 100,
+        },
     )
     monkeypatch.setattr(
         _update_anthropic,

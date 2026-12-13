@@ -228,9 +228,7 @@ def parse_pdf_limits(markdown: str) -> dict:
     import re
 
     size = re.search(r"Maximum request size[^|]*\|\s*(\d+)\s*MB", markdown)
-    pages = re.search(
-        r"Maximum pages per request[^|]*\|\s*(\d+)\s*\((\d+)", markdown
-    )
+    pages = re.search(r"Maximum pages per request[^|]*\|\s*(\d+)\s*\((\d+)", markdown)
     if size is None or pages is None:
         raise ValueError("PDF support requirements table not found")
     return {
