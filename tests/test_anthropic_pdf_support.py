@@ -136,6 +136,41 @@ def test_apply_pdf_document_uses_context_window_for_page_limit():
     assert "document" not in stale
 
 
+def test_apply_pdf_document_clears_stale_profile_reference():
+    # Bundled records store the document as a master profile index; the
+    # stale cleanup must resolve the reference before checking its source.
+    from llmcapa._masters import CAPABILITY_PROFILES
+
+    profiles = CAPABILITY_PROFILES["document"]
+    pdf_ref = next(
+        i
+        for i, p in enumerate(profiles)
+        if p.get("source_url") == _update_anthropic.PDF_SOURCE
+    )
+    other_ref = next(
+        i
+        for i, p in enumerate(profiles)
+        if p.get("source_url") != _update_anthropic.PDF_SOURCE
+    )
+    limits = {"max_request_mb": 128, "max_pages": 600, "max_pages_small_context": 100}
+    stale = {
+        "model_id": "claude-3-opus",
+        "context_window": 200_000,
+        "document": pdf_ref,
+    }
+    other = {
+        "model_id": "claude-3-opus",
+        "context_window": 200_000,
+        "document": other_ref,
+    }
+
+    _update_anthropic.apply_pdf_document(stale, set(), limits, "2026-12-13")
+    _update_anthropic.apply_pdf_document(other, set(), limits, "2026-12-13")
+
+    assert "document" not in stale
+    assert other["document"] == other_ref
+
+
 @pytest.mark.parametrize(
     "model_id,max_pages",
     [

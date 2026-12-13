@@ -18,6 +18,11 @@ from _computer_use_metadata import (
 )
 from _metadata_loader import apply_context_window_overrides, context_window_override
 
+try:
+    from _profile_refs import resolve_profile_ref
+except ImportError:  # package-style test imports
+    from scripts._profile_refs import resolve_profile_ref
+
 WORKDIR = Path(__file__).resolve().parents[1]
 OUT = WORKDIR / "src" / "llmcapa" / "data" / "anthropic.json"
 INSTALLED = (
@@ -260,6 +265,10 @@ def apply_pdf_document(
     ids.update(str(alias) for alias in model.get("aliases") or [])
     if not ids & support:
         existing = model.get("document")
+        if type(existing) is int:
+            # Bundled records store the document as a master profile
+            # reference; resolve it so the stale check sees the source.
+            existing = resolve_profile_ref("document", existing)
         if isinstance(existing, dict) and existing.get("source_url") == PDF_SOURCE:
             model.pop("document", None)
         return
