@@ -193,8 +193,11 @@ def test_bundled_regional_availability_snapshot_is_queryable():
 
     # Coverage scraped from the official Bedrock page: most Bedrock
     # records now carry regions, not only the first hand-written few.
+    # The floor was 100 until the 16 Stability AI records entered
+    # the Legacy state (2026-11-09) and were retired from the
+    # catalog, leaving 93 with regions.
     bedrock_caps = registry.list_models(provider="bedrock")
-    assert sum(1 for cap in bedrock_caps if cap.regions is not None) >= 100
+    assert sum(1 for cap in bedrock_caps if cap.regions is not None) >= 90
     assert len(registry.find_by_region("ap-northeast-1", provider="bedrock")) >= 30
     nova_pro = registry.get("amazon.nova-pro-v1:0", provider="bedrock")
     assert "us-east-1" in nova_pro.regions.locations
