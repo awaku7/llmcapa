@@ -63,7 +63,11 @@ def main() -> None:
         page = browser.new_page(locale="en-US")
         for model in data.get("models", []):
             mid = model.get("model_id")
-            url = PAGES.get(mid)
+            # The bundled Cohere catalog uses bare IDs (for example,
+            # ``command-a``), while the page/pricing tables use provider-
+            # qualified IDs. Keep supporting either representation.
+            canonical_mid = mid if str(mid).startswith("cohere/") else f"cohere/{mid}"
+            url = PAGES.get(mid) or PAGES.get(canonical_mid)
             if not url:
                 continue
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -82,7 +86,7 @@ def main() -> None:
             )
             # Explicit parser rule backed by the official Command A page.
             if (
-                mid == "cohere/command-a"
+                canonical_mid == "cohere/command-a"
                 and "Context Window:" in text
                 and "Pricing" in text
             ):
@@ -142,8 +146,8 @@ def main() -> None:
                     extra["official_output_per_1m"] = outp
                 if ctx is not None or max_out is not None or inp is not None:
                     extra["official_spec_refresh"] = "parsed_numeric"
-                if mid in PRICE_RULES:
-                    inp, outp = PRICE_RULES[mid]
+                if canonical_mid in PRICE_RULES:
+                    inp, outp = PRICE_RULES[canonical_mid]
                     model["pricing"] = {
                         "input_per_1m": inp,
                         "output_per_1m": outp,
