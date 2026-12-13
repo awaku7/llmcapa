@@ -146,6 +146,13 @@ def detail(path: str) -> dict:
         else ["text"]
     )
     features = set(re.findall(r"^- ([a-z_]+)\s*$", text, re.IGNORECASE | re.MULTILINE))
+    # The model pages list "file_uploads" as a supported feature but do
+    # not repeat it in the Input modalities line. The official File
+    # inputs guide (https://platform.openai.com/docs/guides/pdf-files)
+    # documents file input for these models, so record it as the "file"
+    # input modality; the detailed limits live in the document profile.
+    if "file_uploads" in features and "file" not in input_modalities:
+        input_modalities.append("file")
 
     def supported(name: str) -> bool:
         m = re.search(

@@ -41,6 +41,12 @@ MODEL_DETAILS_SOURCE = "https://ai.google.dev/gemini-api/docs/models"
 VIDEO_UNDERSTANDING_SOURCE = "https://ai.google.dev/gemini-api/docs/video-understanding"
 DEPRECATIONS_SOURCE = "https://ai.google.dev/gemini-api/docs/deprecations"
 MODEL_INDEX_SOURCE = "https://aistudio.google.com/docs/models"
+DOCUMENT_PROCESSING_SOURCE = "https://ai.google.dev/gemini-api/docs/document-processing"
+# Per-file document limits from the official Document understanding page
+# (DOCUMENT_PROCESSING_SOURCE): up to 50 MB per file and 1,000 pages per
+# PDF, for inline data and Files API uploads alike (checked 2026-12-13).
+DOCUMENT_MAX_INPUT_BYTES = 50_000_000
+DOCUMENT_MAX_PAGES = 1000
 PRICING_SOURCE = "https://aistudio.google.com/docs/pricing"
 # The Gemini 4 text models whose pages carry the family modality
 # matrix. Their thinking level values are parsed from each page's
@@ -693,6 +699,8 @@ def parse_decision_model_docs(
         if re.search(rf"\b{name}\b", input_types, re.IGNORECASE)
     ]
     accepts_pdf = bool(re.search(r"\bpdf\b", input_types, re.IGNORECASE))
+    if accepts_pdf and "file" not in input_modalities:
+        input_modalities.append("file")
     if (
         not input_modalities
         or "decision" not in display_name.lower()
@@ -887,6 +895,15 @@ def parse_decision_model_docs(
             "accepts_file": accepts_pdf,
             "input_formats": ["pdf"] if accepts_pdf else [],
             "input_mime_types": ["application/pdf"] if accepts_pdf else [],
+            **(
+                {
+                    "max_input_bytes": DOCUMENT_MAX_INPUT_BYTES,
+                    "max_pages": DOCUMENT_MAX_PAGES,
+                    "extra": {"limits_source": DOCUMENT_PROCESSING_SOURCE},
+                }
+                if accepts_pdf
+                else {}
+            ),
             "source_url": model_url,
             "checked_at": checked_at,
             "status": "documented",
@@ -912,6 +929,25 @@ def discover_decision_model(pricing_html: str) -> dict:
     if record["model_id"] != model_id:
         raise ValueError("discovered model ID changed between official docs pages")
     return record
+
+
+# The Gemini 2.5 Flash model page's Inputs line omits PDF, although the
+# official Document understanding page covers the Gemini 2.5 models (it
+# documents their per-page token count) and the model's document record
+# already accepts files. Keep the modality in step with the document
+# record for this page omission (verified 2026-12-13).
+DOCUMENT_INPUT_PAGE_OMISSIONS = {"gemini-2.5-flash"}
+
+
+def apply_document_input_omission(model: dict) -> None:
+    """Restore the file modality for a model page that omits PDF input."""
+    base_id = str(model.get("model_id", "")).removesuffix(":batch")
+    if base_id not in DOCUMENT_INPUT_PAGE_OMISSIONS:
+        return
+    modalities = list(model.get("input_modalities") or ["text"])
+    if "file" not in modalities:
+        modalities.append("file")
+    model["input_modalities"] = modalities
 
 
 def template_for(model_id: str) -> dict:
@@ -1522,6 +1558,11 @@ def main() -> None:
     # controls are retained on subsequent refreshes too.
     for model in models:
         apply_model_metadata(model, model_specs.get(model.get("model_id", "")))
+
+    # Restore file input for models whose page omits the documented PDF
+    # input (see DOCUMENT_INPUT_PAGE_OMISSIONS).
+    for model in models:
+        apply_document_input_omission(model)
 
     # Insert missing models that have templates
     for mid in google_prices:

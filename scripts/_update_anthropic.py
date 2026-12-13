@@ -217,6 +217,87 @@ def apply_pdf_support(model: dict, support: set[str]) -> None:
     model["input_modalities"] = modalities
 
 
+def parse_pdf_limits(markdown: str) -> dict:
+    """Limits from the PDF support page's requirements table.
+
+    The page documents a maximum request size and a maximum page count
+    per request (with a lower count when the request's context window
+    is under 1M tokens). Fails closed (ValueError) when either row is
+    missing, like the supportedModels parsing.
+    """
+    import re
+
+    size = re.search(r"Maximum request size[^|]*\|\s*(\d+)\s*MB", markdown)
+    pages = re.search(
+        r"Maximum pages per request[^|]*\|\s*(\d+)\s*\((\d+)", markdown
+    )
+    if size is None or pages is None:
+        raise ValueError("PDF support requirements table not found")
+    return {
+        "max_request_mb": int(size.group(1)),
+        "max_pages": int(pages.group(1)),
+        "max_pages_small_context": int(pages.group(2)),
+    }
+
+
+def fetch_pdf_limits(fetcher=None) -> dict:
+    """Request limits the official PDF support page documents."""
+    fetch_fn = fetcher or fetch
+    return parse_pdf_limits(fetch_fn(PDF_SOURCE + ".md"))
+
+
+def apply_pdf_document(
+    model: dict, support: set[str], limits: dict, checked_at: str | None = None
+) -> None:
+    """Build the document record for models the PDF page lists.
+
+    The page's limits are per request, not per file: the request size
+    limit is recorded as a note in ``extra`` instead of
+    ``max_input_bytes``, and the page limit follows the model's own
+    context window (the lower count applies under 1M tokens). A record
+    the page does not list loses a document record that came from this
+    page, mirroring :func:`apply_pdf_support`.
+    """
+    ids = {str(model.get("model_id", ""))}
+    ids.update(str(alias) for alias in model.get("aliases") or [])
+    if not ids & support:
+        existing = model.get("document")
+        if isinstance(existing, dict) and existing.get("source_url") == PDF_SOURCE:
+            model.pop("document", None)
+        return
+    if checked_at is None:
+        from datetime import datetime, timezone
+
+        checked_at = datetime.now(timezone.utc).date().isoformat()
+    document: dict = {
+        "accepts_file": True,
+        "accepts_url": True,
+        "accepts_file_id": True,
+        "input_formats": ["pdf", "txt"],
+        "input_mime_types": ["application/pdf", "text/plain"],
+    }
+    window = model.get("context_window") or 0
+    if window >= 1_000_000:
+        document["max_pages"] = limits["max_pages"]
+    elif window:
+        document["max_pages"] = limits["max_pages_small_context"]
+    document["source_url"] = PDF_SOURCE
+    document["checked_at"] = checked_at
+    document["status"] = "documented"
+    document["extra"] = {
+        "max_request_size": (
+            f"{limits['max_request_mb']} MB on the first-party Claude API; "
+            "the limit covers the whole request payload, not a single file"
+        ),
+        "max_pages_note": (
+            f"{limits['max_pages']} pages per request for models with a "
+            f"context window of 1M tokens or more; "
+            f"{limits['max_pages_small_context']} pages per request below that"
+        ),
+    }
+    model["document"] = document
+
+
 def fetch_compaction_support(fetcher=None) -> dict[str, list[str]]:
     """Derive per-model compaction forms from the two official pages.
 
@@ -713,6 +794,7 @@ def build() -> list[dict]:
     effort_support = fetch_effort_support()
     compaction_support = fetch_compaction_support()
     pdf_support = fetch_pdf_support()
+    pdf_limits = fetch_pdf_limits()
     register_computer_use_models(anthropic=fetch_anthropic_computer_use_models())
     previous = {}
     if OUT.exists():
@@ -811,6 +893,10 @@ def build() -> list[dict]:
     # PDF document input comes from the official PDF support page.
     for model in models:
         apply_pdf_support(model, pdf_support)
+    # The document record (accepted formats and the page's per-request
+    # limits) comes from the same page's requirements table.
+    for model in models:
+        apply_pdf_document(model, pdf_support, pdf_limits)
     return dedupe_model_ids(models)
 
 

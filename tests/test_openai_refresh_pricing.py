@@ -190,3 +190,22 @@ def test_openai_refresh_writes_cached_input_rates_to_existing_and_new_models(
     assert models["gpt-4o"]["extra"]["cached_input_per_1m"] == 1.25
     assert models["gpt-mini"]["extra"]["cached_input_per_1m"] == 0.10
     assert models["gpt-mini"]["pricing"]["output_per_1m"] == 2.0
+
+
+def test_detail_records_file_input_from_file_uploads_feature(monkeypatch):
+    page = """# GPT-5.2
+Model ID: `gpt-5.2`
+Input modalities: text, image
+Output modalities: text
+400,000 context window
+128,000 max output tokens
+## Supported features
+- streaming
+- file_uploads
+- web_search
+"""
+    monkeypatch.setattr(updater, "fetch", lambda url: page)
+
+    record = updater.detail("/api/docs/models/gpt-5.2.md")
+
+    assert record["input_modalities"] == ["text", "image", "file"]

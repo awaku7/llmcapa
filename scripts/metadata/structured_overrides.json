@@ -31,5 +31,770 @@
       ],
       "source_url": "https://platform.openai.com/docs/guides/embeddings"
     }
+  },
+  "openai::gpt-5.2": {
+    "document": {
+      "accepts_file": true,
+      "accepts_url": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "txt",
+        "md",
+        "json",
+        "html",
+        "xml",
+        "doc",
+        "docx",
+        "rtf",
+        "odt",
+        "ppt",
+        "pptx",
+        "csv",
+        "xls",
+        "xlsx"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "text/plain",
+        "text/markdown",
+        "application/json",
+        "text/html",
+        "text/xml",
+        "text/csv",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/rtf",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      ],
+      "max_input_bytes": 50000000,
+      "source_url": "https://platform.openai.com/docs/guides/pdf-files",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "chat_completions": "PDF only (application/pdf) as file content parts; file_data and file_id only (no file_url, no PDF detail parameter)",
+        "responses": "input_file items accept file_data, file_id, and file_url for every listed type; PDFs also accept a detail level (auto/low/high)",
+        "combined_request_limit_bytes": 50000000,
+        "notes": "Each file must be under 50 MB and all files in one request combined must stay under 50 MB. No per-request file count or PDF page limit is documented. The guide's full accepted-type list also covers many more text/code formats than the common extensions recorded here."
+      }
+    }
+  },
+  "openai::gpt-5.4": {
+    "document": {
+      "accepts_file": true,
+      "accepts_url": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "txt",
+        "md",
+        "json",
+        "html",
+        "xml",
+        "doc",
+        "docx",
+        "rtf",
+        "odt",
+        "ppt",
+        "pptx",
+        "csv",
+        "xls",
+        "xlsx"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "text/plain",
+        "text/markdown",
+        "application/json",
+        "text/html",
+        "text/xml",
+        "text/csv",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/rtf",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      ],
+      "max_input_bytes": 50000000,
+      "source_url": "https://platform.openai.com/docs/guides/pdf-files",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "chat_completions": "PDF only (application/pdf) as file content parts; file_data and file_id only (no file_url, no PDF detail parameter)",
+        "responses": "input_file items accept file_data, file_id, and file_url for every listed type; PDFs also accept a detail level (auto/low/high)",
+        "combined_request_limit_bytes": 50000000,
+        "notes": "Each file must be under 50 MB and all files in one request combined must stay under 50 MB. No per-request file count or PDF page limit is documented. The guide's full accepted-type list also covers many more text/code formats than the common extensions recorded here."
+      }
+    }
+  },
+  "google::gemini-2.5-pro": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-2.5-flash": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-2.5-flash:batch": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-3.1-flash-image": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-3.1-flash-lite-image": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-3.6-flash": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-3.7-flash": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-3.8-flash": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-4-argon": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-4-carbon": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-4-hydrogen": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-4-neon": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
+  },
+  "google::gemini-nano-banana-2.1": {
+    "document": {
+      "accepts_file": true,
+      "accepts_file_id": true,
+      "input_formats": [
+        "pdf",
+        "docx",
+        "doc",
+        "dotx",
+        "odt",
+        "pptx",
+        "ppt",
+        "odp",
+        "xlsx",
+        "xls",
+        "ods",
+        "txt",
+        "md",
+        "html",
+        "xml"
+      ],
+      "input_mime_types": [
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "text/xml"
+      ],
+      "max_input_bytes": 50000000,
+      "max_pages": 1000,
+      "source_url": "https://ai.google.dev/gemini-api/docs/document-processing",
+      "checked_at": "2026-12-13",
+      "status": "documented",
+      "extra": {
+        "office_max_pages": 2000,
+        "spreadsheet_max_cells_per_sheet": 50000,
+        "notes": "The 50 MB per-file limit applies to inline data and Files API uploads alike. Plain-text formats are extracted as text only. No per-request file count is documented for the Gemini API.",
+        "vertex_ai": "Vertex AI document understanding documents the same 50 MB per file and 1,000 pages per file for Gemini 2.5 Pro and Gemini 2.5 Flash, up to 3,000 files per prompt, with document MIME types limited to application/pdf and text/plain."
+      }
+    }
   }
 }
