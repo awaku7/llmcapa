@@ -381,8 +381,13 @@ def _modalities_for_metadata(metadata: set[str]) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(inputs)), list(dict.fromkeys(outputs))
 
 
-def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[dict]:
-    """Preserve prior curated metadata while refreshing the HF model inventory."""
+def preserve_curated_metadata(current: list[dict], previous: list[dict]) -> list[dict]:
+    """Merge prior curated metadata into the current HF selection.
+
+    Rows outside the current selection are dropped, not retained: the
+    downloads/likes cutoffs are the catalog's inclusion rule, so a model
+    that no longer clears them leaves the catalog.
+    """
     previous_by_id = {
         str(row.get("model_id", "")).casefold(): row
         for row in previous
@@ -434,27 +439,6 @@ def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[di
             row["extra"] = extra
         merged.append(row)
         seen.add(key)
-
-    retained = 0
-    for old in previous:
-        if not isinstance(old, dict) or not old.get("model_id"):
-            continue
-        key = str(old["model_id"]).casefold()
-        if key in seen:
-            continue
-        row = dict(old)
-        if row.get("max_output_tokens") == 2048:
-            # 2048 was the scraper's historical default, not a published HF
-            # limit. Keep unknown generation limits unknown during migration.
-            row["max_output_tokens"] = 0
-        raw_extra = row.get("extra")
-        extra = dict(raw_extra) if isinstance(raw_extra, dict) else {}
-        extra["not_in_current_update_selection"] = True
-        row["extra"] = extra
-        merged.append(row)
-        seen.add(key)
-        retained += 1
-    print(f"Retained {retained} prior models outside the current download threshold")
     return merged
 
 
@@ -564,7 +548,7 @@ def main():
                 previous_data.get("models"), list
             ):
                 previous = previous_data["models"]
-        output["models"] = retain_unlisted_models(unique, previous)
+        output["models"] = preserve_curated_metadata(unique, previous)
         register_new_tags(output["models"])
         output["models"] = [
             encode_huggingface_tags(record) for record in output["models"]

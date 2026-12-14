@@ -371,7 +371,7 @@ def test_huggingface_refresh_preserves_curated_unknown_fields_for_current_models
         }
     ]
 
-    merged = scraper.retain_unlisted_models(current, previous)
+    merged = scraper.preserve_curated_metadata(current, previous)
     qwen = merged[0]
     assert qwen["context_window"] == 262144
     assert qwen["max_output_tokens"] == 0
@@ -630,7 +630,7 @@ def test_hf_org_empty_inventory_retains_previous_rows(monkeypatch):
     assert rows[0]["extra"]["official_hf_current"] is False
 
 
-def test_huggingface_scraper_retains_unlisted_models_without_mutating_previous():
+def test_huggingface_scraper_drops_unlisted_models_without_mutating_previous():
     scraper = _load_script("scrape_huggingface")
     previous = [
         {
@@ -643,13 +643,9 @@ def test_huggingface_scraper_retains_unlisted_models_without_mutating_previous()
     ]
     current = [{"provider": "huggingface", "model_id": "org/current"}]
 
-    merged = scraper.retain_unlisted_models(current, previous)
+    merged = scraper.preserve_curated_metadata(current, previous)
 
-    assert [row["model_id"] for row in merged] == ["org/current", "Qwen/Qwen-72B"]
-    assert merged[-1]["extra"] == {
-        "curated": True,
-        "not_in_current_update_selection": True,
-    }
+    assert [row["model_id"] for row in merged] == ["org/current"]
     assert previous[0]["extra"] == {"curated": True}
 
 
@@ -1142,7 +1138,7 @@ def test_hf_pipeline_change_replaces_stale_modality_inference():
         }
     ]
 
-    [merged] = updater.retain_unlisted_models(current, previous)
+    [merged] = updater.preserve_curated_metadata(current, previous)
 
     assert merged["input_modalities"] == ["text"]
     assert merged["output_modalities"] == ["image"]
@@ -1162,7 +1158,7 @@ def test_huggingface_unknown_output_limit_is_zero_but_known_limit_is_retained():
             "context_window": 16384,
         }
     ]
-    [merged] = updater.retain_unlisted_models([current], previous)
+    [merged] = updater.preserve_curated_metadata([current], previous)
     assert merged["max_output_tokens"] == 8192
 
 
@@ -1203,7 +1199,7 @@ def test_huggingface_image_input_implies_vision_support_after_metadata_merge():
         }
     ]
 
-    [merged] = updater.retain_unlisted_models([current], previous)
+    [merged] = updater.preserve_curated_metadata([current], previous)
 
     assert merged["input_modalities"] == ["text", "image"]
     assert merged["supports_vision"] is True
