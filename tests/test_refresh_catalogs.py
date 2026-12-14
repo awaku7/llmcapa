@@ -171,6 +171,66 @@ def test_run_provider_compacts_updater_output_for_any_provider(tmp_path, monkeyp
     assert json.loads(contents) == updated
 
 
+def test_run_provider_huggingface_removal_rebases_overlays(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+
+    def hf_row(model_id):
+        row = _complete_catalog()["models"][0]
+        row["model_id"] = model_id
+        row["provider"] = "huggingface"
+        return row
+
+    previous = {"models": [hf_row("org/a"), hf_row("org/b")]}
+    hf_path = data_dir / "huggingface.json"
+    hf_path.write_bytes(refresh.serialize_json(previous).encode("utf-8"))
+
+    local_rows = json.loads(json.dumps(previous))
+    for row in local_rows["models"]:
+        row["provider"] = "vllm"
+        row["context_window"] = 2048
+    overlay = refresh.pack_hf_overlay(previous, local_rows, provider="vllm")
+    overlay_path = data_dir / "vllm.json"
+    overlay_path.write_bytes(refresh.serialize_json(overlay).encode("utf-8"))
+
+    updated = {"models": [hf_row("org/a"), hf_row("org/c")]}
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            hf_path.write_text(
+                json.dumps(updated, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return 0
+
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(
+        refresh, "unstaged_files", lambda: {"src/llmcapa/data/huggingface.json"}
+    )
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    staged = []
+    monkeypatch.setattr(
+        refresh.subprocess,
+        "run",
+        lambda args, **_kwargs: staged.append(args[-1]),
+    )
+
+    result = refresh.run_provider(
+        "huggingface", timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+
+    assert result["status"] == "updated"
+    assert "src/llmcapa/data/vllm.json" in staged
+    expanded = refresh.load_catalog(overlay_path)
+    by_id = {row["model_id"]: row for row in expanded["models"]}
+    assert sorted(by_id) == ["org/a", "org/c"]
+    assert by_id["org/a"]["context_window"] == 2048
+
+
 _OLD_MASTERS = 'HUGGINGFACE_TAGS: tuple[str, ...] = (\n    "alpha",\n    "beta",\n)\n'
 _NEW_MASTERS = (
     "HUGGINGFACE_TAGS: tuple[str, ...] = (\n"

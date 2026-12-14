@@ -794,6 +794,48 @@ def validate_staged_catalogs(
         )
 
 
+def rebase_hf_overlays(updated_source: dict[str, Any]) -> list[str]:
+    """Rebase HF overlay catalogs onto a refreshed Hugging Face source.
+
+    An override keyed to a model the refresh removed would dangle:
+    expand_hf_overlay rejects it, and the local catalogs could not be
+    loaded or refreshed again. Drop overrides and exclusions for
+    removed models and re-pack each overlay against the updated
+    source; local-only (unmatched) records are kept. Returns the
+    repo-relative paths of the overlays that changed.
+    """
+    source_ids = {row["model_id"].casefold() for row in updated_source["models"]}
+    changed: list[str] = []
+    for overlay_path in sorted(DATA_DIR.glob("*.json")):
+        if overlay_path.name == "huggingface.json":
+            continue
+        raw = json.loads(overlay_path.read_text(encoding="utf-8"))
+        if not is_hf_overlay(raw):
+            continue
+        overrides = raw.get("overrides", {})
+        excluded = raw.get("excluded", [])
+        if all(key.casefold() in source_ids for key in overrides) and all(
+            entry.casefold() in source_ids for entry in excluded
+        ):
+            continue
+        original_bytes = overlay_path.read_bytes()
+        pruned = copy.deepcopy(raw)
+        pruned["overrides"] = {
+            key: delta
+            for key, delta in overrides.items()
+            if key.casefold() in source_ids
+        }
+        pruned["excluded"] = [
+            entry for entry in excluded if entry.casefold() in source_ids
+        ]
+        expanded = expand_hf_overlay(updated_source, pruned)
+        packed = pack_hf_overlay(updated_source, expanded, provider=raw["provider"])
+        overlay_path.write_bytes(serialize_json(packed).encode("utf-8"))
+        preserve_line_endings(overlay_path, original_bytes)
+        changed.append(overlay_path.relative_to(ROOT).as_posix())
+    return changed
+
+
 def run_provider(
     provider: str, *, timeout_seconds: int, log_directory: Path
 ) -> dict[str, Any]:
@@ -953,6 +995,23 @@ def run_provider(
             subprocess.run(
                 ["git", "add", "--", MASTERS_RELATIVE_PATH], cwd=ROOT, check=True
             )
+        if provider == "huggingface" and diff["removed"]:
+            # The local catalogs overlay this source; an override keyed
+            # to a removed model would dangle and break their next
+            # load or refresh. Rebase them onto the updated source and
+            # stage them with this refresh.
+            rebased = rebase_hf_overlays(updated)
+            for overlay_relative_path in rebased:
+                subprocess.run(
+                    ["git", "add", "--", overlay_relative_path],
+                    cwd=ROOT,
+                    check=True,
+                )
+            if rebased:
+                with log_path.open("a", encoding="utf-8") as log:
+                    log.write(
+                        "\nRebased dependent overlays: " f"{', '.join(rebased)}.\n"
+                    )
         if retired_dirty:
             # Same staging rule as the master table: an unstaged
             # tombstone file would be rolled back by the finally block.
