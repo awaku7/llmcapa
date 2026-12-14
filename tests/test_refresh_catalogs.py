@@ -456,11 +456,12 @@ def test_timeout_terminates_provider_process_group_before_restore(
     assert calls[2:] == ["reaped", "restored"]
 
 
-def test_huggingface_default_min_downloads_is_1000():
-    assert hf_scraper.DEFAULT_MIN_DOWNLOADS == 1000
+def test_huggingface_default_cutoffs_require_downloads_and_likes():
+    assert hf_scraper.DEFAULT_MIN_DOWNLOADS == 500
+    assert hf_scraper.DEFAULT_MIN_LIKES == 100
 
 
-def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, capsys):
+def test_huggingface_scraper_retries_and_stops_at_likes_cutoff(monkeypatch, capsys):
     next_url = "https://huggingface.co/api/models?cursor=next"
     requests_seen = []
     sleeps = []
@@ -470,16 +471,16 @@ def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, c
             "status": 200,
             "headers": {"Link": f'<{next_url}>; rel="next"'},
             "models": [
-                {"id": "popular/model-a", "downloads": 10000},
-                {"id": "popular/model-b", "downloads": 6000},
+                {"id": "popular/model-a", "downloads": 10000, "likes": 900},
+                {"id": "popular/model-b", "downloads": 600, "likes": 800},
             ],
         },
         {
             "status": 200,
             "headers": {},
             "models": [
-                {"id": "small/model-c", "downloads": 4500},
-                {"id": "small/model-d", "downloads": 4000},
+                {"id": "small/model-c", "downloads": 4500, "likes": 150},
+                {"id": "small/model-d", "downloads": 400, "likes": 99},
             ],
         },
     ]
@@ -505,16 +506,57 @@ def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, c
     monkeypatch.setattr(hf_scraper.requests, "Session", FakeSession)
     monkeypatch.setattr(hf_scraper.time, "sleep", sleeps.append)
 
-    models = hf_scraper.fetch_models(min_downloads=5000)
+    models = hf_scraper.fetch_models(min_downloads=500, min_likes=100)
 
     assert [model["id"] for model in models] == [
         "popular/model-a",
         "popular/model-b",
+        "small/model-c",
     ]
-    assert len(requests_seen) == 3  # 429 retry, first page, threshold page
+    # 429 retry, first page, threshold page.
+    assert len(requests_seen) == 3
+    assert requests_seen[0][1]["params"]["sort"] == "likes"
     assert requests_seen[2][0] == next_url
     assert sleeps == [1.0, 0.3]
-    assert "Download threshold reached" in capsys.readouterr().out
+    assert "Likes threshold reached" in capsys.readouterr().out
+
+
+def test_huggingface_scraper_requires_both_downloads_and_likes(monkeypatch):
+    pages = [
+        [
+            {"id": "org/noted-new", "downloads": 692, "likes": 150},
+            {"id": "org/liked-not-downloaded", "downloads": 499, "likes": 140},
+            {"id": "org/downloaded-not-liked", "downloads": 9000, "likes": 99},
+        ]
+    ]
+    requests_seen = []
+
+    class FakeResponse:
+        def __init__(self, models):
+            self.status_code = 200
+            self.headers = {}
+            self.text = ""
+            self.payload = models
+
+        def json(self):
+            return self.payload
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            requests_seen.append((url, kwargs))
+            return FakeResponse(pages[len(requests_seen) - 1])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(hf_scraper.requests, "Session", FakeSession)
+    monkeypatch.setattr(hf_scraper.time, "sleep", lambda _seconds: None)
+
+    models = hf_scraper.fetch_models(min_downloads=500, min_likes=100)
+
+    assert [model["id"] for model in models] == ["org/noted-new"]
+    assert requests_seen[0][1]["params"]["sort"] == "likes"
+    assert len(requests_seen) == 1
 
 
 def test_sambanova_fetch_page_retries_transient_forbidden_response(monkeypatch, capsys):

@@ -426,6 +426,7 @@ def test_huggingface_scraper_fetches_without_a_text_only_pipeline_filter(monkeyp
                     "id": "Qwen/Qwen3.6-35B-A3B",
                     "pipeline_tag": "image-text-to-text",
                     "downloads": 10,
+                    "likes": 500,
                 }
             ]
 
@@ -446,7 +447,7 @@ def test_huggingface_scraper_fetches_without_a_text_only_pipeline_filter(monkeyp
     assert "pipeline_tag" not in calls[0][1]["params"]
 
 
-def test_huggingface_scraper_stops_after_download_threshold(monkeypatch):
+def test_huggingface_scraper_stops_after_likes_threshold(monkeypatch):
     scraper = _load_script("scrape_huggingface")
     calls = []
 
@@ -460,9 +461,9 @@ def test_huggingface_scraper_stops_after_download_threshold(monkeypatch):
 
         def json(self):
             return [
-                {"id": "org/popular-1", "downloads": 100},
-                {"id": "org/popular-2", "downloads": 50},
-                {"id": "org/below-threshold", "downloads": 49},
+                {"id": "org/popular-1", "downloads": 600, "likes": 300},
+                {"id": "org/popular-2", "downloads": 550, "likes": 200},
+                {"id": "org/below-threshold", "downloads": 900, "likes": 99},
             ]
 
     class Session:
@@ -476,10 +477,13 @@ def test_huggingface_scraper_stops_after_download_threshold(monkeypatch):
     monkeypatch.setattr(scraper.requests, "Session", Session)
     monkeypatch.setattr(scraper.time, "sleep", lambda _seconds: None)
 
-    rows = scraper.fetch_models(min_downloads=50)
+    rows = scraper.fetch_models(min_downloads=500, min_likes=100)
 
     assert [row["id"] for row in rows] == ["org/popular-1", "org/popular-2"]
+    # One likes-sorted page; its last row is below the likes threshold,
+    # so pagination stops without following the Link header.
     assert len(calls) == 1
+    assert calls[0][1]["params"]["sort"] == "likes"
 
 
 def test_huggingface_scraper_collects_multiple_modalities_and_leaves_unknowns_unknown():

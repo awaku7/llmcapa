@@ -877,7 +877,14 @@ def run_provider(
             )
 
         updated = load_catalog(path)
-        retained = retain_unlisted_models(previous, updated)
+        # The HuggingFace scrape is a complete selection by explicit
+        # cutoffs (downloads and likes): a row missing from it was
+        # deselected, not merely unlisted, so retention does not apply.
+        retained = (
+            0
+            if provider == "huggingface"
+            else retain_unlisted_models(previous, updated)
+        )
         fallbacks = preserve_known_capabilities(previous, updated)
         retired = load_retired_models(RETIRED_MODELS_PATH)
         dropped_ids = drop_deprecated_models(updated)
