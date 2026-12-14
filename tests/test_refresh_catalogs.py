@@ -203,13 +203,20 @@ def test_run_provider_huggingface_removal_rebases_overlays(tmp_path, monkeypatch
                 json.dumps(updated, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            # The real HF updater rebases overlays as part of its save.
+            hf_scraper.rebase_overlay_files(data_dir, updated)
             return 0
 
     monkeypatch.setattr(
         refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
     )
     monkeypatch.setattr(
-        refresh, "unstaged_files", lambda: {"src/llmcapa/data/huggingface.json"}
+        refresh,
+        "unstaged_files",
+        lambda: {
+            "src/llmcapa/data/huggingface.json",
+            "src/llmcapa/data/vllm.json",
+        },
     )
     monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
     staged = []
@@ -229,6 +236,29 @@ def test_run_provider_huggingface_removal_rebases_overlays(tmp_path, monkeypatch
     by_id = {row["model_id"]: row for row in expanded["models"]}
     assert sorted(by_id) == ["org/a", "org/c"]
     assert by_id["org/a"]["context_window"] == 2048
+
+
+def test_scraper_rebase_overlay_files_leaves_valid_overlays_alone(tmp_path):
+    def hf_row(model_id):
+        row = _complete_catalog()["models"][0]
+        row["model_id"] = model_id
+        row["provider"] = "huggingface"
+        return row
+
+    source = {"models": [hf_row("org/a"), hf_row("org/b")]}
+    local_rows = json.loads(json.dumps(source))
+    for row in local_rows["models"]:
+        row["provider"] = "vllm"
+    overlay = refresh.pack_hf_overlay(source, local_rows, provider="vllm")
+    overlay_path = tmp_path / "vllm.json"
+    overlay_path.write_bytes(refresh.serialize_json(overlay).encode("utf-8"))
+
+    assert hf_scraper.rebase_overlay_files(tmp_path, source) == []
+    shrunk = {"models": [hf_row("org/a")]}
+    assert hf_scraper.rebase_overlay_files(tmp_path, shrunk) == ["vllm.json"]
+    rebased = json.loads(overlay_path.read_text(encoding="utf-8"))
+    expanded = refresh.expand_hf_overlay(shrunk, rebased)
+    assert [row["model_id"] for row in expanded["models"]] == ["org/a"]
 
 
 _OLD_MASTERS = 'HUGGINGFACE_TAGS: tuple[str, ...] = (\n    "alpha",\n    "beta",\n)\n'

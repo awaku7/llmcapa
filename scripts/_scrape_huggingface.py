@@ -51,6 +51,7 @@ from llmcapa._masters import (
     extend_huggingface_tags,
     huggingface_tag_ref,
 )
+from llmcapa.hf_overlay import is_hf_overlay, rebase_overlay
 
 API_BASE = "https://huggingface.co/api/models"
 # A model enters the catalog only when it clears both cutoffs: enough
@@ -495,6 +496,34 @@ def register_new_tags(
     return added
 
 
+def rebase_overlay_files(data_dir: Path, source: dict) -> list[str]:
+    """Rebase overlay catalogs sitting next to a freshly saved source.
+
+    A model the new selection dropped may still be referenced by a
+    local catalog's overrides; left dangling, that overlay can no
+    longer be expanded. Every Hugging Face update path ends in this
+    save, so the rebase lives here. Returns the file names changed.
+    """
+    from provider_updates._catalog_io import serialize_json
+
+    changed = []
+    for path in sorted(data_dir.glob("*.json")):
+        if path.name == "huggingface.json":
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not is_hf_overlay(payload):
+            continue
+        rebased = rebase_overlay(payload, source)
+        if rebased is None:
+            continue
+        path.write_text(serialize_json(rebased), encoding="utf-8")
+        changed.append(path.name)
+    return changed
+
+
 def main():
     save = "--save" in sys.argv
     min_downloads = DEFAULT_MIN_DOWNLOADS
@@ -556,6 +585,8 @@ def main():
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(output, f, ensure_ascii=False, indent=2)
         print(f"Saved {len(output['models'])} models to {out_path}")
+        for name in rebase_overlay_files(out_path.parent, output):
+            print(f"Rebased overlay catalog: {name}")
     else:
         print("\nSample entries:")
         for m in unique[:3]:
