@@ -87,6 +87,13 @@ def test_mass_deletion_is_rejected():
         refresh.compare_catalogs(previous, updated)
 
 
+def test_mass_deletion_can_be_allowed_for_selection_catalogs():
+    previous = _catalog(*(f"model-{i}" for i in range(20)))
+    updated = _catalog("model-1", "model-2")
+    diff = refresh.compare_catalogs(previous, updated, allow_mass_removal=True)
+    assert len(diff["removed"]) == 18
+
+
 def test_provider_filename_special_cases():
     assert refresh.catalog_filename("azure-foundry") == "azure_foundry.json"
     assert refresh.catalog_filename("foundry-local") == "foundry_local.json"

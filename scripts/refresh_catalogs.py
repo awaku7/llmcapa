@@ -628,7 +628,10 @@ def changed_fields(before: Any, after: Any, prefix: str = "") -> list[str]:
 
 
 def compare_catalogs(
-    previous: dict[str, Any], updated: dict[str, Any]
+    previous: dict[str, Any],
+    updated: dict[str, Any],
+    *,
+    allow_mass_removal: bool = False,
 ) -> dict[str, Any]:
     old = model_index(previous)
     new = model_index(updated)
@@ -641,7 +644,9 @@ def compare_catalogs(
             modified[new[model_id]["model_id"]] = fields
 
     # An upstream HTTP error or parser regression must not empty a catalog.
-    if len(removed) > max(1, len(old) // 5):
+    # The Hugging Face selection is exempt: its cutoffs are the inclusion
+    # rule, so a large removal is the rule working, not an upstream failure.
+    if not allow_mass_removal and len(removed) > max(1, len(old) // 5):
         raise ValueError(
             f"suspicious deletion: {len(removed)} of {len(old)} old models"
         )
@@ -920,8 +925,20 @@ def run_provider(
                 )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
-        validate_refreshed_catalog(previous, updated, set(dropped_ids) | set(swept_ids))
-        diff = compare_catalogs(previous, updated)
+        allowed_removals = set(dropped_ids) | set(swept_ids)
+        if provider == "huggingface":
+            # The scrape is a complete selection from the live API by
+            # the reviewed downloads/likes cutoffs, so a prior row
+            # missing from it was deselected, renamed, or deleted on
+            # Hugging Face: all are the provider's current offering
+            # changing, which this catalog mirrors. The disappearance
+            # guard stays in force for the curated providers, whose
+            # docs pages only ever show a partial listing.
+            allowed_removals |= set(model_index(previous))
+        validate_refreshed_catalog(previous, updated, allowed_removals)
+        diff = compare_catalogs(
+            previous, updated, allow_mass_removal=provider == "huggingface"
+        )
         if any(diff.values()):
             # Stage on the final validated diff, not on the updater's
             # touched set: refresh's own processing (retention, the
