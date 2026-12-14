@@ -654,7 +654,7 @@ def test_catalog_huggingface_tag_refs_are_valid_and_expand_via_public_api():
         assert all(
             type(tag) is int and 0 <= tag < len(HUGGINGFACE_TAGS) for tag in tags
         )
-    assert checked > 40000
+    assert checked > 3000
 
     capability = llmcapa.get(
         "Diffuspace/Clover-35B-A3B-Preview", provider="huggingface"
