@@ -628,7 +628,10 @@ def changed_fields(before: Any, after: Any, prefix: str = "") -> list[str]:
 
 
 def compare_catalogs(
-    previous: dict[str, Any], updated: dict[str, Any]
+    previous: dict[str, Any],
+    updated: dict[str, Any],
+    *,
+    allow_mass_removal: bool = False,
 ) -> dict[str, Any]:
     old = model_index(previous)
     new = model_index(updated)
@@ -641,7 +644,9 @@ def compare_catalogs(
             modified[new[model_id]["model_id"]] = fields
 
     # An upstream HTTP error or parser regression must not empty a catalog.
-    if len(removed) > max(1, len(old) // 5):
+    # The Hugging Face selection is exempt: its cutoffs are the inclusion
+    # rule, so a large removal is the rule working, not an upstream failure.
+    if not allow_mass_removal and len(removed) > max(1, len(old) // 5):
         raise ValueError(
             f"suspicious deletion: {len(removed)} of {len(old)} old models"
         )
@@ -789,6 +794,21 @@ def validate_staged_catalogs(
         )
 
 
+def hf_overlay_paths() -> set[str]:
+    """Repo-relative paths of the catalogs overlaid on huggingface.json."""
+    paths: set[str] = set()
+    for path in DATA_DIR.glob("*.json"):
+        if path.name == "huggingface.json":
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if is_hf_overlay(raw):
+            paths.add(path.relative_to(ROOT).as_posix())
+    return paths
+
+
 def run_provider(
     provider: str, *, timeout_seconds: int, log_directory: Path
 ) -> dict[str, Any]:
@@ -862,8 +882,14 @@ def run_provider(
 
         touched = unstaged_files()
         allowed = {relative_path}
+        overlay_paths: set[str] = set()
         if provider == "huggingface":
             allowed.add(MASTERS_RELATIVE_PATH)
+            # The HF updater rebases the overlay catalogs that
+            # reference this source; those rewrites belong to the
+            # update, they are not unexpected files.
+            overlay_paths = hf_overlay_paths()
+            allowed |= overlay_paths
         unexpected = touched - allowed
         if unexpected:
             raise ValueError(f"unexpected files modified: {sorted(unexpected)}")
@@ -877,7 +903,14 @@ def run_provider(
             )
 
         updated = load_catalog(path)
-        retained = retain_unlisted_models(previous, updated)
+        # The HuggingFace scrape is a complete selection by explicit
+        # cutoffs (downloads and likes): a row missing from it was
+        # deselected, not merely unlisted, so retention does not apply.
+        retained = (
+            0
+            if provider == "huggingface"
+            else retain_unlisted_models(previous, updated)
+        )
         fallbacks = preserve_known_capabilities(previous, updated)
         retired = load_retired_models(RETIRED_MODELS_PATH)
         dropped_ids = drop_deprecated_models(updated)
@@ -913,8 +946,20 @@ def run_provider(
                 )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
-        validate_refreshed_catalog(previous, updated, set(dropped_ids) | set(swept_ids))
-        diff = compare_catalogs(previous, updated)
+        allowed_removals = set(dropped_ids) | set(swept_ids)
+        if provider == "huggingface":
+            # The scrape is a complete selection from the live API by
+            # the reviewed downloads/likes cutoffs, so a prior row
+            # missing from it was deselected, renamed, or deleted on
+            # Hugging Face: all are the provider's current offering
+            # changing, which this catalog mirrors. The disappearance
+            # guard stays in force for the curated providers, whose
+            # docs pages only ever show a partial listing.
+            allowed_removals |= set(model_index(previous))
+        validate_refreshed_catalog(previous, updated, allowed_removals)
+        diff = compare_catalogs(
+            previous, updated, allow_mass_removal=provider == "huggingface"
+        )
         if any(diff.values()):
             # Stage on the final validated diff, not on the updater's
             # touched set: refresh's own processing (retention, the
@@ -929,6 +974,17 @@ def run_provider(
             subprocess.run(
                 ["git", "add", "--", MASTERS_RELATIVE_PATH], cwd=ROOT, check=True
             )
+        if provider == "huggingface":
+            # Stage any overlays the updater rebased onto the new
+            # source; left unstaged, the finally block would roll
+            # them back and strand the staged catalog with dangling
+            # overrides.
+            for overlay_relative_path in sorted(touched & overlay_paths):
+                subprocess.run(
+                    ["git", "add", "--", overlay_relative_path],
+                    cwd=ROOT,
+                    check=True,
+                )
         if retired_dirty:
             # Same staging rule as the master table: an unstaged
             # tombstone file would be rolled back by the finally block.

@@ -177,6 +177,32 @@ def pack_hf_overlay(
     return overlay
 
 
+def rebase_overlay(
+    overlay: dict[str, Any], source: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Re-pack an overlay onto a source that dropped some of its models.
+
+    Overrides and exclusions keyed to models the source no longer
+    lists would dangle (expand_hf_overlay rejects them). Returns the
+    rebased overlay, or None when nothing dangles. Local-only
+    (unmatched) records are kept.
+    """
+    source_ids = {row["model_id"].casefold() for row in source["models"]}
+    overrides = overlay.get("overrides", {})
+    excluded = overlay.get("excluded", [])
+    if all(key.casefold() in source_ids for key in overrides) and all(
+        entry.casefold() in source_ids for entry in excluded
+    ):
+        return None
+    pruned = deepcopy(overlay)
+    pruned["overrides"] = {
+        key: delta for key, delta in overrides.items() if key.casefold() in source_ids
+    }
+    pruned["excluded"] = [entry for entry in excluded if entry.casefold() in source_ids]
+    expanded = expand_hf_overlay(source, pruned)
+    return pack_hf_overlay(source, expanded, provider=overlay["provider"])
+
+
 def expand_hf_overlay(
     source: dict[str, Any], overlay: dict[str, Any]
 ) -> dict[str, list[dict[str, Any]]]:

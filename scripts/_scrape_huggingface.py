@@ -1,7 +1,7 @@
 """Scrape HuggingFace model catalog via API.
 
 Usage:
-    python scripts/_scrape_huggingface.py [--save] [--min-downloads N]
+    python scripts/_scrape_huggingface.py [--save] [--min-downloads N] [--min-likes N]
 
 The HuggingFace API uses cursor-based pagination. This script collects popular
 models across all pipeline tasks and saves them to huggingface.json.
@@ -51,9 +51,15 @@ from llmcapa._masters import (
     extend_huggingface_tags,
     huggingface_tag_ref,
 )
+from llmcapa.hf_overlay import is_hf_overlay, rebase_overlay
 
 API_BASE = "https://huggingface.co/api/models"
-DEFAULT_MIN_DOWNLOADS = 1000  # skip models with fewer than 1,000 downloads
+# A model enters the catalog only when it clears both cutoffs: enough
+# downloads to show real use, and enough likes to show attention.
+# Downloads alone keep heavily downloaded models nobody notices; likes
+# alone keep stale repositories nobody downloads anymore.
+DEFAULT_MIN_DOWNLOADS = 500  # skip models with fewer than 500 downloads
+DEFAULT_MIN_LIKES = 100  # ... or fewer than 100 likes; both are required
 # Historical placeholder used by earlier refreshes; it was not source metadata.
 LEGACY_MAX_OUTPUT_TOKENS_DEFAULT = 2048
 BATCH_SIZE = 500  # max per API call
@@ -81,10 +87,13 @@ def _retry_delay(retry_after: str | None, retry_index: int) -> float:
     return max(delay, server_delay)
 
 
-def fetch_models(min_downloads: int) -> list:
-    """Fetch popular models across all HF tasks with cursor pagination.
+def _fetch_sorted(sort_field: str, min_value: int, keep, label: str) -> list:
+    """Fetch models sorted descending by ``sort_field`` with cursor pagination.
 
-    Uses the full URL from the Link header to avoid cursor encoding issues.
+    Keeps the rows ``keep`` accepts and stops once a page's last row falls
+    below ``min_value`` for the sort field, since no later page can then
+    contribute. Uses the full URL from the Link header to avoid cursor
+    encoding issues.
     """
     models = []
     next_url = None
@@ -93,7 +102,7 @@ def fetch_models(min_downloads: int) -> list:
 
     # Initial request (no cursor)
     params = {
-        "sort": "downloads",
+        "sort": sort_field,
         "direction": -1,
         "limit": BATCH_SIZE,
     }
@@ -145,22 +154,20 @@ def fetch_models(min_downloads: int) -> list:
             if not batch:
                 break
 
-            filtered = [m for m in batch if m.get("downloads", 0) >= min_downloads]
+            filtered = [m for m in batch if keep(m)]
             models.extend(filtered)
             page += 1
             print(
                 f"  Page {page}: got {len(batch)} models "
-                f"({len(filtered)} >= {min_downloads} downloads), total={len(models)}",
+                f"({len(filtered)} kept), total={len(models)}",
                 flush=True,
             )
 
-            # The API sorts descending by downloads. Once the last row in a page
-            # is below the threshold, no later page can contribute a model.
-            boundary_downloads = int(batch[-1].get("downloads") or 0)
-            if boundary_downloads < min_downloads:
+            boundary_value = int(batch[-1].get(sort_field) or 0)
+            if boundary_value < min_value:
                 print(
-                    f"  Download threshold reached ({boundary_downloads} < "
-                    f"{min_downloads}); stopping pagination.",
+                    f"  {label} threshold reached ({boundary_value} < "
+                    f"{min_value}); stopping pagination.",
                     flush=True,
                 )
                 break
@@ -177,6 +184,27 @@ def fetch_models(min_downloads: int) -> list:
     finally:
         session.close()
     return models
+
+
+def fetch_models(
+    min_downloads: int = DEFAULT_MIN_DOWNLOADS,
+    min_likes: int = DEFAULT_MIN_LIKES,
+) -> list:
+    """Fetch the catalog selection with cursor pagination.
+
+    A model is kept only when it clears both cutoffs: at least
+    ``min_downloads`` downloads and at least ``min_likes`` likes.
+    Pages are fetched in likes order (the smaller candidate set), and
+    pagination stops once a page's last row falls below ``min_likes``,
+    since no later page can then contribute a model.
+    """
+    return _fetch_sorted(
+        "likes",
+        min_likes,
+        lambda m: (m.get("likes") or 0) >= min_likes
+        and (m.get("downloads") or 0) >= min_downloads,
+        "Likes",
+    )
 
 
 def convert_to_catalog_format(raw_models: list) -> list:
@@ -354,8 +382,13 @@ def _modalities_for_metadata(metadata: set[str]) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(inputs)), list(dict.fromkeys(outputs))
 
 
-def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[dict]:
-    """Preserve prior curated metadata while refreshing the HF model inventory."""
+def preserve_curated_metadata(current: list[dict], previous: list[dict]) -> list[dict]:
+    """Merge prior curated metadata into the current HF selection.
+
+    Rows outside the current selection are dropped, not retained: the
+    downloads/likes cutoffs are the catalog's inclusion rule, so a model
+    that no longer clears them leaves the catalog.
+    """
     previous_by_id = {
         str(row.get("model_id", "")).casefold(): row
         for row in previous
@@ -407,27 +440,6 @@ def retain_unlisted_models(current: list[dict], previous: list[dict]) -> list[di
             row["extra"] = extra
         merged.append(row)
         seen.add(key)
-
-    retained = 0
-    for old in previous:
-        if not isinstance(old, dict) or not old.get("model_id"):
-            continue
-        key = str(old["model_id"]).casefold()
-        if key in seen:
-            continue
-        row = dict(old)
-        if row.get("max_output_tokens") == 2048:
-            # 2048 was the scraper's historical default, not a published HF
-            # limit. Keep unknown generation limits unknown during migration.
-            row["max_output_tokens"] = 0
-        raw_extra = row.get("extra")
-        extra = dict(raw_extra) if isinstance(raw_extra, dict) else {}
-        extra["not_in_current_update_selection"] = True
-        row["extra"] = extra
-        merged.append(row)
-        seen.add(key)
-        retained += 1
-    print(f"Retained {retained} prior models outside the current download threshold")
     return merged
 
 
@@ -484,9 +496,38 @@ def register_new_tags(
     return added
 
 
+def rebase_overlay_files(data_dir: Path, source: dict) -> list[str]:
+    """Rebase overlay catalogs sitting next to a freshly saved source.
+
+    A model the new selection dropped may still be referenced by a
+    local catalog's overrides; left dangling, that overlay can no
+    longer be expanded. Every Hugging Face update path ends in this
+    save, so the rebase lives here. Returns the file names changed.
+    """
+    from provider_updates._catalog_io import serialize_json
+
+    changed = []
+    for path in sorted(data_dir.glob("*.json")):
+        if path.name == "huggingface.json":
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not is_hf_overlay(payload):
+            continue
+        rebased = rebase_overlay(payload, source)
+        if rebased is None:
+            continue
+        path.write_text(serialize_json(rebased), encoding="utf-8")
+        changed.append(path.name)
+    return changed
+
+
 def main():
     save = "--save" in sys.argv
     min_downloads = DEFAULT_MIN_DOWNLOADS
+    min_likes = DEFAULT_MIN_LIKES
 
     for arg in sys.argv:
         if arg.startswith("--min-downloads="):
@@ -494,11 +535,17 @@ def main():
                 min_downloads = int(arg.split("=")[1])
             except ValueError:
                 pass
+        elif arg.startswith("--min-likes="):
+            try:
+                min_likes = int(arg.split("=")[1])
+            except ValueError:
+                pass
 
     print(
-        f"Fetching HuggingFace models (all pipeline tasks, min_downloads={min_downloads})..."
+        "Fetching HuggingFace models (all pipeline tasks, "
+        f"min_downloads={min_downloads}, min_likes={min_likes})..."
     )
-    raw = fetch_models(min_downloads)
+    raw = fetch_models(min_downloads, min_likes=min_likes)
     print(f"\nTotal raw models fetched: {len(raw)}")
 
     catalog = convert_to_catalog_format(raw)
@@ -530,7 +577,7 @@ def main():
                 previous_data.get("models"), list
             ):
                 previous = previous_data["models"]
-        output["models"] = retain_unlisted_models(unique, previous)
+        output["models"] = preserve_curated_metadata(unique, previous)
         register_new_tags(output["models"])
         output["models"] = [
             encode_huggingface_tags(record) for record in output["models"]
@@ -538,6 +585,8 @@ def main():
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(output, f, ensure_ascii=False, indent=2)
         print(f"Saved {len(output['models'])} models to {out_path}")
+        for name in rebase_overlay_files(out_path.parent, output):
+            print(f"Rebased overlay catalog: {name}")
     else:
         print("\nSample entries:")
         for m in unique[:3]:

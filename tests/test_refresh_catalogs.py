@@ -87,6 +87,13 @@ def test_mass_deletion_is_rejected():
         refresh.compare_catalogs(previous, updated)
 
 
+def test_mass_deletion_can_be_allowed_for_selection_catalogs():
+    previous = _catalog(*(f"model-{i}" for i in range(20)))
+    updated = _catalog("model-1", "model-2")
+    diff = refresh.compare_catalogs(previous, updated, allow_mass_removal=True)
+    assert len(diff["removed"]) == 18
+
+
 def test_provider_filename_special_cases():
     assert refresh.catalog_filename("azure-foundry") == "azure_foundry.json"
     assert refresh.catalog_filename("foundry-local") == "foundry_local.json"
@@ -162,6 +169,96 @@ def test_run_provider_compacts_updater_output_for_any_provider(tmp_path, monkeyp
     contents = catalog_path.read_bytes()
     assert contents == refresh.serialize_json(updated).encode("utf-8")
     assert json.loads(contents) == updated
+
+
+def test_run_provider_huggingface_removal_rebases_overlays(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+
+    def hf_row(model_id):
+        row = _complete_catalog()["models"][0]
+        row["model_id"] = model_id
+        row["provider"] = "huggingface"
+        return row
+
+    previous = {"models": [hf_row("org/a"), hf_row("org/b")]}
+    hf_path = data_dir / "huggingface.json"
+    hf_path.write_bytes(refresh.serialize_json(previous).encode("utf-8"))
+
+    local_rows = json.loads(json.dumps(previous))
+    for row in local_rows["models"]:
+        row["provider"] = "vllm"
+        row["context_window"] = 2048
+    overlay = refresh.pack_hf_overlay(previous, local_rows, provider="vllm")
+    overlay_path = data_dir / "vllm.json"
+    overlay_path.write_bytes(refresh.serialize_json(overlay).encode("utf-8"))
+
+    updated = {"models": [hf_row("org/a"), hf_row("org/c")]}
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            hf_path.write_text(
+                json.dumps(updated, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            # The real HF updater rebases overlays as part of its save.
+            hf_scraper.rebase_overlay_files(data_dir, updated)
+            return 0
+
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(
+        refresh,
+        "unstaged_files",
+        lambda: {
+            "src/llmcapa/data/huggingface.json",
+            "src/llmcapa/data/vllm.json",
+        },
+    )
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    staged = []
+    monkeypatch.setattr(
+        refresh.subprocess,
+        "run",
+        lambda args, **_kwargs: staged.append(args[-1]),
+    )
+
+    result = refresh.run_provider(
+        "huggingface", timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+
+    assert result["status"] == "updated"
+    assert "src/llmcapa/data/vllm.json" in staged
+    expanded = refresh.load_catalog(overlay_path)
+    by_id = {row["model_id"]: row for row in expanded["models"]}
+    assert sorted(by_id) == ["org/a", "org/c"]
+    assert by_id["org/a"]["context_window"] == 2048
+
+
+def test_scraper_rebase_overlay_files_leaves_valid_overlays_alone(tmp_path):
+    def hf_row(model_id):
+        row = _complete_catalog()["models"][0]
+        row["model_id"] = model_id
+        row["provider"] = "huggingface"
+        return row
+
+    source = {"models": [hf_row("org/a"), hf_row("org/b")]}
+    local_rows = json.loads(json.dumps(source))
+    for row in local_rows["models"]:
+        row["provider"] = "vllm"
+    overlay = refresh.pack_hf_overlay(source, local_rows, provider="vllm")
+    overlay_path = tmp_path / "vllm.json"
+    overlay_path.write_bytes(refresh.serialize_json(overlay).encode("utf-8"))
+
+    assert hf_scraper.rebase_overlay_files(tmp_path, source) == []
+    shrunk = {"models": [hf_row("org/a")]}
+    assert hf_scraper.rebase_overlay_files(tmp_path, shrunk) == ["vllm.json"]
+    rebased = json.loads(overlay_path.read_text(encoding="utf-8"))
+    expanded = refresh.expand_hf_overlay(shrunk, rebased)
+    assert [row["model_id"] for row in expanded["models"]] == ["org/a"]
 
 
 _OLD_MASTERS = 'HUGGINGFACE_TAGS: tuple[str, ...] = (\n    "alpha",\n    "beta",\n)\n'
@@ -456,11 +553,12 @@ def test_timeout_terminates_provider_process_group_before_restore(
     assert calls[2:] == ["reaped", "restored"]
 
 
-def test_huggingface_default_min_downloads_is_1000():
-    assert hf_scraper.DEFAULT_MIN_DOWNLOADS == 1000
+def test_huggingface_default_cutoffs_require_downloads_and_likes():
+    assert hf_scraper.DEFAULT_MIN_DOWNLOADS == 500
+    assert hf_scraper.DEFAULT_MIN_LIKES == 100
 
 
-def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, capsys):
+def test_huggingface_scraper_retries_and_stops_at_likes_cutoff(monkeypatch, capsys):
     next_url = "https://huggingface.co/api/models?cursor=next"
     requests_seen = []
     sleeps = []
@@ -470,16 +568,16 @@ def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, c
             "status": 200,
             "headers": {"Link": f'<{next_url}>; rel="next"'},
             "models": [
-                {"id": "popular/model-a", "downloads": 10000},
-                {"id": "popular/model-b", "downloads": 6000},
+                {"id": "popular/model-a", "downloads": 10000, "likes": 900},
+                {"id": "popular/model-b", "downloads": 600, "likes": 800},
             ],
         },
         {
             "status": 200,
             "headers": {},
             "models": [
-                {"id": "small/model-c", "downloads": 4500},
-                {"id": "small/model-d", "downloads": 4000},
+                {"id": "small/model-c", "downloads": 4500, "likes": 150},
+                {"id": "small/model-d", "downloads": 400, "likes": 99},
             ],
         },
     ]
@@ -505,16 +603,57 @@ def test_huggingface_scraper_retries_and_stops_at_download_cutoff(monkeypatch, c
     monkeypatch.setattr(hf_scraper.requests, "Session", FakeSession)
     monkeypatch.setattr(hf_scraper.time, "sleep", sleeps.append)
 
-    models = hf_scraper.fetch_models(min_downloads=5000)
+    models = hf_scraper.fetch_models(min_downloads=500, min_likes=100)
 
     assert [model["id"] for model in models] == [
         "popular/model-a",
         "popular/model-b",
+        "small/model-c",
     ]
-    assert len(requests_seen) == 3  # 429 retry, first page, threshold page
+    # 429 retry, first page, threshold page.
+    assert len(requests_seen) == 3
+    assert requests_seen[0][1]["params"]["sort"] == "likes"
     assert requests_seen[2][0] == next_url
     assert sleeps == [1.0, 0.3]
-    assert "Download threshold reached" in capsys.readouterr().out
+    assert "Likes threshold reached" in capsys.readouterr().out
+
+
+def test_huggingface_scraper_requires_both_downloads_and_likes(monkeypatch):
+    pages = [
+        [
+            {"id": "org/noted-new", "downloads": 692, "likes": 150},
+            {"id": "org/liked-not-downloaded", "downloads": 499, "likes": 140},
+            {"id": "org/downloaded-not-liked", "downloads": 9000, "likes": 99},
+        ]
+    ]
+    requests_seen = []
+
+    class FakeResponse:
+        def __init__(self, models):
+            self.status_code = 200
+            self.headers = {}
+            self.text = ""
+            self.payload = models
+
+        def json(self):
+            return self.payload
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            requests_seen.append((url, kwargs))
+            return FakeResponse(pages[len(requests_seen) - 1])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(hf_scraper.requests, "Session", FakeSession)
+    monkeypatch.setattr(hf_scraper.time, "sleep", lambda _seconds: None)
+
+    models = hf_scraper.fetch_models(min_downloads=500, min_likes=100)
+
+    assert [model["id"] for model in models] == ["org/noted-new"]
+    assert requests_seen[0][1]["params"]["sort"] == "likes"
+    assert len(requests_seen) == 1
 
 
 def test_sambanova_fetch_page_retries_transient_forbidden_response(monkeypatch, capsys):
