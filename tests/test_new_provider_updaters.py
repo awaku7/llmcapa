@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+from io import BytesIO
 import json
 import sys
 import types
 from pathlib import Path
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -26,6 +28,57 @@ def _load(name: str):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_particle_updater():
+    path = SCRIPTS / "provider_updates" / "particle-ai.py"
+    spec = importlib.util.spec_from_file_location("test_particle_ai_updater", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_bytedance_official_page_fetch_retries_transient_tls_error(monkeypatch):
+    updater = _load("update_bytedance")
+    outcomes = [URLError(TimeoutError("TLS handshake timed out")), BytesIO(b"x" * 1200)]
+    timeouts = []
+
+    def fake_urlopen(request, timeout):
+        timeouts.append(timeout)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(updater, "urlopen", fake_urlopen)
+    monkeypatch.setattr(updater.time, "sleep", lambda _seconds: None)
+
+    assert len(updater._fetch_official_page_text()) == 1200
+    assert timeouts == [30, 30]
+
+
+def test_particle_model_section_matches_public_id_under_human_heading():
+    updater = _load_particle_updater()
+    spec = next(
+        item
+        for item in updater.MODEL_SPECS
+        if item["model_id"] == "deepseek-ai/deepseek-v41-flash-1017"
+    )
+    markdown = """## DeepSeek V4.1 Flash 1017
+
+| Public model ID | `deepseek-ai/deepseek-v41-flash-1017` |
+| Context window | 1,048,576 tokens |
+
+## DeepSeek V4.1 Flash 1214
+
+| Public model ID | `deepseek-ai/deepseek-v4.1-flash-1214` |
+"""
+
+    section = updater._model_doc_section(markdown, spec)
+    assert "deepseek-ai/deepseek-v41-flash-1017" in section
+    assert "deepseek-ai/deepseek-v4.1-flash-1214" not in section
 
 
 def test_ollama_command_a_limits_use_current_library_snapshot():

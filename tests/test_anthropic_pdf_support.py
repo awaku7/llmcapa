@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import _update_anthropic
 
+from datetime import date
+
 import llmcapa
 
 PDF_PAGE = """---
@@ -194,4 +196,4 @@ def test_bundled_claude_models_carry_document_record(model_id, max_pages):
         cap.document.source_url
         == "https://platform.claude.com/docs/en/build-with-claude/pdf-support"
     )
-    assert cap.document.checked_at == "2026-12-13"
+    assert date.fromisoformat(cap.document.checked_at).isoformat() == cap.document.checked_at

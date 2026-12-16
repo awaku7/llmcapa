@@ -13,6 +13,7 @@ EXPECTED_LIQUID_MODELS = {
     "d1.2",
     "d1.2-ultra",
     "d1.3-ultra",
+    "d1.3",
 }
 
 

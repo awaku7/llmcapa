@@ -8,8 +8,10 @@ OpenRouter is deliberately not consulted.
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,10 +28,25 @@ VIDEO_PRICES = json.loads(
 )
 
 
-def main() -> None:
+def _fetch_official_page_text() -> str:
+    """Fetch the official page, retrying transient connection/TLS failures."""
     req = Request(SOURCE, headers={"User-Agent": "llmcapa-official-updater/1.0"})
-    with urlopen(req, timeout=30) as response:
-        text = response.read(800_000).decode("utf-8", "ignore").lower()
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=30) as response:
+                return response.read(800_000).decode("utf-8", "ignore").lower()
+        except HTTPError:
+            # An HTTP response is not a transient transport failure.
+            raise
+        except (URLError, TimeoutError):
+            if attempt == 2:
+                raise
+            time.sleep(attempt + 1)
+    raise AssertionError("unreachable")
+
+
+def main() -> None:
+    text = _fetch_official_page_text()
     # Volcengine renders the pricing table client-side for urllib clients;
     # require a non-empty official response, while the values below are the
     # explicitly transcribed rows from that official page.

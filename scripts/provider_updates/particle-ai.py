@@ -178,20 +178,25 @@ def parse_prices(markdown: str) -> dict[str, dict[str, float]]:
 
 
 def _model_doc_section(markdown: str, spec: dict[str, Any]) -> str:
-    """Return the official docs section for a model's pricing ID heading."""
+    """Return the official docs section containing this model's public ID.
+
+    Particle's model docs use human-readable headings (for example,
+    ``DeepSeek V4.1 Flash 1017``) rather than the API pricing ID. Prefer the
+    exact public ID within a section; retain the old exact-heading fallback
+    for older docs snapshots.
+    """
     heading = str(spec["pricing_id"])
+    model_id = str(spec["model_id"])
     headings = list(re.finditer(r"(?m)^##[ \t]+([^\r\n]+?)[ \t]*$", markdown))
     for index, match in enumerate(headings):
-        if match.group(1).strip() != heading:
-            continue
         end = (
             headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
         )
         section = markdown[match.end() : end]
-        model_id = str(spec["model_id"])
-        if model_id not in section:
+        if model_id in section:
+            return section
+        if match.group(1).strip().casefold() == heading.casefold():
             raise ValueError(f"Particle model docs are missing public ID {model_id}")
-        return section
     raise ValueError(f"Particle model docs are missing section {heading}")
 
 

@@ -498,6 +498,49 @@ def test_openrouter_refresh_keeps_omitted_pricing_overrides_but_accepts_live_val
     assert replaced["extra"]["pricing_overrides"] == new_overrides
 
 
+def test_openrouter_override_merge_carries_forward_only_omitted_tier_fields():
+    updater = _script_module("_update_openrouter")
+    previous = {
+        "model_id": "~x-ai/grok-latest",
+        "extra": {
+            "pricing_overrides": [
+                {
+                    "min_prompt_tokens": 200000,
+                    "prompt": "0.000004",
+                    "completion": "0.000012",
+                    "input_cache_read": "0.000001",
+                    "input_cache_write": "0",
+                }
+            ]
+        },
+    }
+    live = {
+        "model_id": previous["model_id"],
+        "extra": {
+            "pricing_overrides": [
+                {
+                    "min_prompt_tokens": 200000,
+                    "prompt": "0.000003",
+                    "completion": "0.000009",
+                    "input_cache_read": "0.0000005",
+                }
+            ]
+        },
+    }
+
+    merged = updater.preserve_openrouter_metadata(live, previous)
+    tier = merged["extra"]["pricing_overrides"][0]
+    assert tier["prompt"] == "0.000003"
+    assert tier["input_cache_write"] == "0"
+    assert merged["extra"]["refresh_metadata_fallbacks"] == [
+        "pricing_overrides[0].input_cache_write"
+    ]
+
+    live["extra"]["pricing_overrides"][0]["input_cache_write"] = "0.0000001"
+    explicit = updater.preserve_openrouter_metadata(live, previous)
+    assert explicit["extra"]["pricing_overrides"][0]["input_cache_write"] == "0.0000001"
+
+
 def test_vertex_updater_refuses_to_overwrite_with_empty_sdk_result(monkeypatch):
     updater = _script_module("_update_vertex_ai")
     monkeypatch.setattr(updater, "discover_models", list)

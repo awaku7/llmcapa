@@ -9,6 +9,7 @@ EXPECTED_MODELS = {
     "perplexity/nemotron-3-ultra-550b-a55b",
     "perplexity/deepseek-v4-pro-0813",
     "perplexity/deepseek-v4.1-flash",
+    "perplexity/deepseek-v4.1-flash-1214",
 }
 ORCHESTRATOR_CHAT_BASE = "https://api.perplexity.ai/orchestrator/v1"
 PROMOTIONAL_FREE_MODELS = {
@@ -56,6 +57,7 @@ def test_perplexity_router_specs_and_rates_match_published_catalog():
         "perplexity/nemotron-3-ultra-550b-a55b": (1000000, 0.25, 2.5, ["text"]),
         "perplexity/deepseek-v4-pro-0813": (1048576, 1.32, 3.96, ["text"]),
         "perplexity/deepseek-v4.1-flash": (262144, 0.0, 0.0, ["text"]),
+        "perplexity/deepseek-v4.1-flash-1214": (262144, 0.3, 1.2, ["text"]),
     }
 
     for model_id, (context, input_rate, output_rate, modalities) in expected.items():
@@ -68,6 +70,8 @@ def test_perplexity_router_specs_and_rates_match_published_catalog():
         if model_id in {
             "perplexity/deepseek-v4-pro-0813",
             "perplexity/deepseek-v4.1-flash",
+            "perplexity/deepseek-v4.1-flash-1214",
+            "perplexity/deepseek-v4.1-flash-1214",
         }:
             assert cap.extra.get("native_model_source") is None
         else:

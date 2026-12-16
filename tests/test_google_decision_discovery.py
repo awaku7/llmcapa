@@ -117,6 +117,91 @@ POST https://generativelanguage.googleapis.com/v1beta/decisions
         "limits_source": updater.DOCUMENT_PROCESSING_SOURCE
     }
 
+    current_model_page = """## Gemini Decision 1
+
+* Model code
+* `gemini-decision-1`
+
+**Inputs**
+Text, Image, Video, Audio, and PDF
+
+**Output**
+Calibrated probabilities (yes/no, choice, and score, with 0 output tokens)
+
+**Input token limit**
+262,144
+
+**Output token limit**
+0 (up to 1,000 questions per request)
+"""
+    current_pricing_page = """## Gemini Decision 1 {#gemini-decision}
+
+[`gemini-decision-1`](/docs/models/gemini-decision-1)
+
+<table>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.10</th></tr>
+</table>
+"""
+    current_record = updater.parse_decision_model_docs(
+        model_index,
+        current_model_page,
+        api_page,
+        current_pricing_page,
+    )
+    assert current_record["context_window"] == 262144
+    assert current_record["max_output_tokens"] == 0
+    assert current_record["input_modalities"] == [
+        "text",
+        "image",
+        "audio",
+        "video",
+        "file",
+    ]
+    assert current_record["pricing"]["input_per_1m"] == 0.1
+
+
+def test_discover_decision_model_from_current_standalone_model_table():
+    model_index = """## Specialized task models
+
+Model
+
+Description
+
+Endpoint
+
+[Gemini Decision 1](/docs/models/gemini-decision-1)
+
+Fast, calibrated multimodal yes/no, choice, and score decisions with zero
+output tokens using the [Decisions API](/docs/decisions-api).
+
+`gemini-decision-1`
+
+[Gemini Embedding 2](/docs/models/gemini-embedding-2)
+
+Multimodal embeddings for search.
+
+`gemini-embedding-2`
+"""
+
+    assert updater.discover_decision_model_index(model_index) == (
+        "gemini-decision-1",
+        "Gemini Decision 1",
+        "https://aistudio.google.com/docs/models/gemini-decision-1",
+    )
+
+
+def test_documented_capabilities_read_current_plain_table_statuses():
+    model_page = """[**Live API**](/docs/live-api)
+
+supported
+
+[**Text generation**](/docs/text-generation)
+
+not-supported
+"""
+    assert updater._documented_capability(model_page, "Live API") is True
+    assert updater._documented_capability(model_page, "Text generation") is False
+
 
 def test_document_input_omission_restores_file_modality():
     flash = {

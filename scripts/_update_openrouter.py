@@ -14,6 +14,7 @@ input_per_1m = -1_000_000 (dynamic / routed pricing).
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import ssl
@@ -962,7 +963,65 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
     curated_extra = {
         key: value for key, value in old_extra.items() if key not in api_extra_fields
     }
-    merged["extra"] = {**curated_extra, **new_extra}
+    merged_extra = {**curated_extra, **new_extra}
+    old_overrides = old_extra.get("pricing_overrides")
+    live_overrides = new_extra.get("pricing_overrides")
+    fallback_paths: list[str] = []
+    if isinstance(old_overrides, list) and isinstance(live_overrides, list):
+        live_overrides = copy.deepcopy(live_overrides)
+        identity_fields = (
+            "input_context",
+            "min_prompt_tokens",
+            "max_prompt_tokens",
+            "min_input_tokens",
+            "max_input_tokens",
+            "region",
+            "region_id",
+            "tier",
+            "utc_start",
+            "utc_end",
+            "utc_days",
+        )
+        used_old: set[int] = set()
+        for live_index, live_tier in enumerate(live_overrides):
+            if not isinstance(live_tier, dict):
+                continue
+            identity = {
+                key: live_tier[key]
+                for key in identity_fields
+                if live_tier.get(key) is not None
+            }
+            matches = [
+                old_index
+                for old_index, old_tier in enumerate(old_overrides)
+                if old_index not in used_old
+                and isinstance(old_tier, dict)
+                and identity
+                and all(old_tier.get(key) == value for key, value in identity.items())
+            ]
+            if not matches and not identity and len(old_overrides) == len(live_overrides):
+                matches = [live_index] if live_index not in used_old else []
+            if not matches:
+                continue
+            old_index = matches[0]
+            used_old.add(old_index)
+            old_tier = old_overrides[old_index]
+            for key, value in old_tier.items():
+                if key not in live_tier:
+                    live_tier[key] = copy.deepcopy(value)
+                    fallback_paths.append(f"pricing_overrides[{live_index}].{key}")
+        merged_extra["pricing_overrides"] = live_overrides
+    if fallback_paths:
+        fallbacks = merged_extra.get("refresh_metadata_fallbacks")
+        if not isinstance(fallbacks, list):
+            fallbacks = []
+        merged_extra["refresh_metadata_fallbacks"] = sorted(
+            set(fallbacks) | set(fallback_paths)
+        )
+        merged_extra["refresh_metadata_fallback_checked_at"] = (
+            datetime.now(timezone.utc).date().isoformat()
+        )
+    merged["extra"] = merged_extra
     for key in (
         "audio",
         "computer_use",

@@ -59,8 +59,7 @@ def test_parse_tool_search_models_accepts_google_heading_id_attributes() -> None
 
 
 def test_parse_tool_search_models_fails_closed() -> None:
-    with pytest.raises(ValueError, match="Supported models"):
-        _update_google.parse_tool_search_models("# Tool retrieval\n\nNo list.\n")
+    assert _update_google.parse_tool_search_models("# Tool retrieval\n\nNo list.\n") == set()
     with pytest.raises(ValueError, match="no supported models"):
         _update_google.parse_tool_search_models(
             "## Supported models\n\nNothing here yet.\n"

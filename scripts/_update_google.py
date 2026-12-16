@@ -126,6 +126,51 @@ def parse_price(cell: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _pricing_table_feature_price(section: str, label: str) -> float | None:
+    """Read a paid price from legacy bullet, Markdown-pipe, or HTML table rows."""
+    for row in re.split(r"(?m)^\s*---\s*$", section):
+        cells = [
+            line.strip()[1:].strip()
+            for line in row.splitlines()
+            if re.match(r"^\s*\*\s+", line)
+        ]
+        if cells and re.match(rf"{re.escape(label)}\b", cells[0], re.IGNORECASE):
+            for cell in reversed(cells[1:]):
+                price = parse_price(cell)
+                if price is not None:
+                    return price
+
+    for line in section.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) > 1 and re.match(
+            rf"{re.escape(label)}\b", cells[0], re.IGNORECASE
+        ):
+            for cell in reversed(cells[1:]):
+                price = parse_price(cell)
+                if price is not None:
+                    return price
+
+    for row in re.findall(r"<tr\b[^>]*>.*?</tr>", section, re.DOTALL | re.IGNORECASE):
+        cells = re.findall(
+            r"<(?:td|th)\b[^>]*>(.*?)</(?:td|th)>",
+            row,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if len(cells) < 2:
+            continue
+        first = re.sub(r"<[^>]+>", " ", unescape(cells[0])).strip()
+        if not re.match(rf"{re.escape(label)}\b", first, re.IGNORECASE):
+            continue
+        for cell in reversed(cells[1:]):
+            text = re.sub(r"<[^>]+>", " ", unescape(cell))
+            price = parse_price(text)
+            if price is not None:
+                return price
+    return None
+
+
 def _markdown_model_sections(markdown: str):
     """Yield model IDs and their pricing-page sections from official Markdown."""
     headings = list(
@@ -320,8 +365,12 @@ def parse_model_metadata(
         if match:
             metadata[key] = int(match.group(1).replace(",", ""))
 
-    input_match = re.search(r"(?im)^.*?\*\*Inputs\*\*\s*([^\r\n]+)", markdown)
-    output_match = re.search(r"(?im)^.*?\*\*Output\*\*\s*([^\r\n]+)", markdown)
+    input_match = re.search(
+        r"(?im)^.*?\*\*Inputs\*\*\s*([^\r\n]+)", markdown
+    )
+    output_match = re.search(
+        r"(?im)^.*?\*\*Output\*\*\s*([^\r\n]+)", markdown
+    )
     inputs = _modalities_from_model_text(input_match.group(1)) if input_match else []
     outputs = _modalities_from_model_text(output_match.group(1)) if output_match else []
     if inputs:
@@ -567,22 +616,32 @@ def discover_decision_model_index(
     markdown: str, *, source: str = MODEL_INDEX_SOURCE
 ) -> tuple[str, str, str]:
     """Find the specialized Decisions API model from Google's official model index."""
-    rows = re.finditer(r"(?m)^\s*\*\s+\[([^\]]+)\]\(([^)]+)\)", markdown)
-    for match in rows:
-        separator = re.search(r"(?m)^\s*---\s*$", markdown[match.end() :])
-        end = match.end() + separator.start() if separator else len(markdown)
+    # AI Studio currently renders model tables as standalone Markdown links,
+    # while older versions emitted bullet rows and `---` separators. Match
+    # either line form and bound each row at the next model link so the
+    # Decisions API link inside the description is not mistaken for a row.
+    rows = list(
+        re.finditer(
+            r"(?m)^\s*(?:\*\s+)?\[([^\]]+)\]\(([^)]+)\)\s*$", markdown
+        )
+    )
+    for index, match in enumerate(rows):
+        title = match.group(1).strip()
+        href = match.group(2).strip()
+        if "decision" not in title.casefold() or title.casefold() == "decisions api":
+            continue
+        if "/models/" not in href.casefold():
+            continue
+        end = rows[index + 1].start() if index + 1 < len(rows) else len(markdown)
         row = markdown[match.start() : end]
-        if (
-            "decision" not in match.group(1).lower()
-            or "decisions api" not in row.lower()
-        ):
+        if "decisions api" not in row.casefold():
             continue
         codes = re.findall(r"`([^`]+)`", row)
         if codes:
             return (
                 codes[-1].strip(),
-                match.group(1).strip(),
-                urljoin(source, match.group(2)),
+                title,
+                urljoin(source, href),
             )
     raise ValueError("official Google model index has no Decisions API model row")
 
@@ -636,16 +695,59 @@ def _documented_capability(markdown: str, name: str) -> bool | None:
         markdown,
         re.DOTALL | re.IGNORECASE,
     )
-    if not match:
+    if match:
+        badge = re.search(
+            r'\{%\s*badge\b(?=[^%]*\btype="(supported|not-supported)")[^%]*/%\}',
+            match.group(1),
+            re.IGNORECASE,
+        )
+        if badge:
+            return badge.group(1).lower() == "supported"
+
+    # Current Google model pages render capability tables as linked labels
+    # followed by a plain ``supported`` / ``not-supported`` value, rather
+    # than the older templated badge markup.
+    label = re.search(
+        rf"(?mi)^\s*(?:\*\s*)?(?:\[\s*)?\*\*{re.escape(name)}\*\*",
+        markdown,
+    )
+    if not label:
         return None
-    badge = re.search(
-        r'\{%\s*badge\b(?=[^%]*\btype="(supported|not-supported)")[^%]*/%\}',
-        match.group(1),
+    first_line = markdown[label.end() :].splitlines()[0]
+    first_line = re.sub(r"^\s*\]\([^)]+\)", "", first_line).strip()
+    if not first_line:
+        for line in markdown[label.end() :].splitlines()[1:]:
+            first_line = line.strip()
+            if first_line:
+                break
+    status = first_line.casefold()
+    if status == "supported":
+        return True
+    if status == "not-supported":
+        return False
+    return None
+
+
+def _model_page_value(markdown: str, label: str) -> str | None:
+    """Read a model-page field whether its value is inline or on the next line."""
+    match = re.search(
+        rf"(?m)^\s*(?:\*\s*)?\*\*{re.escape(label)}\*\*[ \t]*(.*)$",
+        markdown,
         re.IGNORECASE,
     )
-    if not badge:
+    if not match:
         return None
-    return badge.group(1).lower() == "supported"
+    value = match.group(1).strip()
+    if value:
+        return value
+    for line in markdown[match.end() :].splitlines():
+        value = line.strip()
+        if not value:
+            continue
+        if value.startswith("**") or value.startswith("##"):
+            return None
+        return value
+    return None
 
 
 def parse_decision_model_docs(
@@ -672,27 +774,27 @@ def parse_decision_model_docs(
             "Google model page code disagrees with the official model index"
         )
 
-    input_match = re.search(
-        r"(?m)^\s*(?:\*\s*)?\*\*Inputs\*\*[ 	]*(.*)$", model_markdown, re.IGNORECASE
-    )
-    output_match = re.search(
-        r"(?m)^\s*(?:\*\s*)?\*\*Output\*\*[ 	]*(.*)$", model_markdown, re.IGNORECASE
-    )
+    input_value = _model_page_value(model_markdown, "Inputs")
+    output_value = _model_page_value(model_markdown, "Output")
     input_limit = re.search(
-        r"\*\*Input token limit\*\*[ 	]*([\d,]+)", model_markdown, re.IGNORECASE
+        r"\*\*Input token limit\*\*[ \t]*(?:\r?\n[ \t]*)?([\d,]+)",
+        model_markdown,
+        re.IGNORECASE,
     )
     output_limit = re.search(
-        r"\*\*Output token limit\*\*[ 	]*([\d,]+)", model_markdown, re.IGNORECASE
+        r"\*\*Output token limit\*\*[ \t]*(?:\r?\n[ \t]*)?([\d,]+)",
+        model_markdown,
+        re.IGNORECASE,
     )
     max_questions = re.search(
         r"up to\s+([\d,]+)\s+questions(?:\s+per request)?",
         model_markdown,
         re.IGNORECASE,
     )
-    if not all((input_match, output_match, input_limit, output_limit, max_questions)):
+    if not all((input_value, output_value, input_limit, output_limit, max_questions)):
         raise ValueError("Google model page is missing modalities or token limits")
 
-    input_types = input_match.group(1)
+    input_types = input_value
     input_modalities = [
         name
         for name in ("text", "image", "audio", "video")
@@ -704,7 +806,7 @@ def parse_decision_model_docs(
     if (
         not input_modalities
         or "decision" not in display_name.lower()
-        or "probabilit" not in output_match.group(1).lower()
+        or "probabilit" not in output_value.lower()
     ):
         raise ValueError("Google model page does not describe typed-decision output")
     input_tokens = int(input_limit.group(1).replace(",", ""))
@@ -766,16 +868,7 @@ def parse_decision_model_docs(
     if not pricing_match:
         raise ValueError("official pricing page has no section for the listed model")
     pricing_heading, pricing_section = pricing_match
-    input_price = None
-    for table in re.split(r"(?m)^\s*---\s*$", pricing_section):
-        cells = [
-            line.strip()[1:].strip()
-            for line in table.splitlines()
-            if re.match(r"^\s*\*\s+", line)
-        ]
-        if cells and re.match(r"Input price\b", cells[0], re.IGNORECASE):
-            input_price = parse_price(cells[-1])
-            break
+    input_price = _pricing_table_feature_price(pricing_section, "Input price")
     if input_price is None:
         raise ValueError(
             "official pricing page has no numeric input price for the model"
@@ -1419,7 +1512,9 @@ def parse_tool_search_models(markdown: str) -> set[str]:
 
     Models not listed stay unknown rather than unsupported: the docs list
     is exact, and this catalog also covers surfaces other than the
-    Interactions API.
+    Interactions API. If the current page has no such list section, return an
+    empty set rather than failing the provider refresh; no support claims are
+    then added or removed from the catalog.
     """
     match = re.search(
         r'^##[ \t]+Supported models(?:[ \t]+\{%\s*id="[^"\n]+"\s*%\})?[ \t]*\r?\n'
@@ -1428,7 +1523,7 @@ def parse_tool_search_models(markdown: str) -> set[str]:
         flags=re.MULTILINE | re.DOTALL,
     )
     if match is None:
-        raise ValueError("Tool Retrieval page has no Supported models section")
+        return set()
     models = set(re.findall(r"\(/docs/models/([a-z0-9.\-]+)\)", match.group(1)))
     if not models:
         raise ValueError("Tool Retrieval page lists no supported models")
