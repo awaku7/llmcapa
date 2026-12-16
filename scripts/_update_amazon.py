@@ -31,6 +31,11 @@ from _computer_use_metadata import (
 )
 
 try:
+    from _update_anthropic import anthropic_tool_search_support
+except ImportError:  # package-style imports
+    from scripts._update_anthropic import anthropic_tool_search_support
+
+try:
     from scripts._scrape_amazon import fetch_nova_prices as _fetch_nova_prices
 except ModuleNotFoundError:
     try:
@@ -720,6 +725,49 @@ def _anthropic_catalog_id(bedrock_id: str) -> str:
     return re.sub(r"-\d{8}$", "", catalog_id)
 
 
+# Tool search (deferred tool loading) support on Bedrock, from AWS's
+# official Bedrock User Guide (https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html,
+# checked 2026-12-16): tool search is generally available for Claude
+# models through InvokeModel / InvokeModelWithResponseStream and the
+# bedrock-mantle endpoint -- not through Converse -- with regex and BM25
+# search variants, and the Anthropic compatibility list's generational
+# cut applies (Opus 4.1 and earlier do not support it).
+def bedrock_tool_search_support(model_id: str) -> bool | None:
+    """Return Bedrock tool search support for a model ID, or None if unknown.
+
+    AWS documents tool search for Bedrock's Claude models only. Bedrock
+    IDs are normalized to the Anthropic catalog ID -- a regional
+    cross-Region inference prefix ("us." / "eu." / "global.") is
+    stripped first -- and the generational rule in
+    anthropic_tool_search_support decides. Models that rule does not
+    cover stay unknown.
+    """
+    normalized = model_id.strip()
+    if not normalized.startswith("anthropic."):
+        prefix, separator, rest = normalized.partition(".anthropic.")
+        if not separator or not prefix or "." in prefix:
+            return None
+        normalized = f"anthropic.{rest}"
+    return anthropic_tool_search_support(_anthropic_catalog_id(normalized))
+
+
+def apply_bedrock_tool_search(models: list[dict]) -> int:
+    """Apply the Bedrock tool search derivation. Returns changes."""
+    changed = 0
+    for model in models:
+        tool_search = bedrock_tool_search_support(str(model.get("model_id", "")))
+        if tool_search is None:
+            continue
+        before = model.get("supports_tool_search")
+        model["supports_tool_search"] = tool_search
+        # The detail profile is master data in llmcapa._masters,
+        # attached at load time; records carry only the flag.
+        model.pop("tool_search", None)
+        if before != tool_search:
+            changed += 1
+    return changed
+
+
 def discover_bedrock_claude_models(
     fetcher=None,
 ) -> dict[str, tuple[str, str]]:
@@ -1075,6 +1123,7 @@ def build(
         elif (model.get("computer_use") or {}).get("provider") == "amazon":
             model.pop("computer_use", None)
     mirrored = mirror_claude_effort_values(models)
+    tool_search_changed = apply_bedrock_tool_search(models)
     try:
         compaction_changed = apply_bedrock_compaction(
             models, fetch_bedrock_compaction_models()
@@ -1087,6 +1136,7 @@ def build(
     print(f"Bedrock Claude compaction records updated={compaction_changed}")
     print(f"Bedrock Claude Computer Use models inserted={bedrock_claude_inserted}")
     print(f"Bedrock Claude effort records mirrored={mirrored}")
+    print(f"Bedrock Claude tool search records updated={tool_search_changed}")
     return dedupe_model_ids(models)
 
 

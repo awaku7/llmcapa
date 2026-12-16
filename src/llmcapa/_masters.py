@@ -31,6 +31,16 @@ from .models import (
 # provider name used in catalog records. Values use the on-disk
 # ToolSearchCapability dict shape.
 TOOL_SEARCH_PROFILES: dict[str, dict] = {
+    "amazon": {
+        "api_surfaces": ["messages"],
+        "deferred_scope": "definition",
+        "execution": ["server", "client"],
+        "variants": ["regex", "bm25"],
+        "extra": {
+            "protocol": "anthropic messages via InvokeModel (not Converse)",
+            "source_url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html",
+        },
+    },
     "anthropic": {
         "api_surfaces": ["messages"],
         "deferred_scope": "definition",
@@ -58,6 +68,14 @@ TOOL_SEARCH_PROFILES: dict[str, dict] = {
         "deferred_scope": "schema",
         "execution": ["server", "client"],
         "status": "preview",
+    },
+    "meta": {
+        "api_surfaces": ["responses", "messages"],
+        "deferred_scope": "schema",
+        "execution": ["server", "client"],
+        "extra": {
+            "source_url": "https://dev.meta.ai/docs/tool-calling",
+        },
     },
     "openai": {
         "api_surfaces": ["responses"],
