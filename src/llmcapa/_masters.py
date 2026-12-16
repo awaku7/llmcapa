@@ -32,13 +32,25 @@ from .models import (
 # ToolSearchCapability dict shape.
 TOOL_SEARCH_PROFILES: dict[str, dict] = {
     "amazon": {
-        "api_surfaces": ["messages"],
+        "api_surfaces": ["messages", "responses"],
         "deferred_scope": "definition",
-        "execution": ["server", "client"],
-        "variants": ["regex", "bm25"],
+        "execution": ["client"],
         "extra": {
             "protocol": "anthropic messages via InvokeModel (not Converse)",
             "source_url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html",
+            "source_urls": [
+                "https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html",
+                "https://developers.openai.com/api/docs/guides/amazon-bedrock",
+            ],
+            "execution_by_surface": {
+                "messages": ["server", "client"],
+                "responses": ["client"],
+            },
+            "variants_by_surface": {"messages": ["regex", "bm25"]},
+            "surfaces": {
+                "messages": "anthropic messages via InvokeModel (not Converse); Claude models",
+                "responses": "openai-compatible Responses API on bedrock-runtime / bedrock-mantle; OpenAI models; client-side tool_search only, hosted unavailable",
+            },
         },
     },
     "anthropic": {

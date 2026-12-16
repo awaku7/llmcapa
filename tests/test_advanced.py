@@ -214,15 +214,38 @@ def test_tool_search_support_meta_and_amazon_catalog_values():
     assert glimmer.supports("tool_search") is None
     assert glimmer.tool_search is None
 
-    # AWS's Bedrock User Guide documents tool search for Claude models
-    # through InvokeModel (not Converse), with regex and BM25 variants.
+    # Bedrock's profile spans two surfaces: Claude models on the
+    # Messages surface (InvokeModel, not Converse; regex and BM25
+    # variants; server or client execution) and OpenAI models on the
+    # Responses surface (client-side tool search only). The top-level
+    # execution is the intersection -- client only -- and the
+    # per-surface detail lives in extra.
     opus = llmcapa.get("anthropic.claude-opus-4-6-v1", provider="amazon")
     assert opus.supports("tool_search") is True
     assert opus.tool_search is not None
     assert opus.tool_search.deferred_scope == "definition"
-    assert opus.tool_search.execution == ("server", "client")
-    assert opus.tool_search.api_surfaces == ("messages",)
-    assert opus.tool_search.variants == ("regex", "bm25")
+    assert opus.tool_search.execution == ("client",)
+    assert opus.tool_search.api_surfaces == ("messages", "responses")
+    assert opus.tool_search.variants is None
+    assert opus.tool_search.extra["execution_by_surface"] == {
+        "messages": ["server", "client"],
+        "responses": ["client"],
+    }
+    assert opus.tool_search.extra["variants_by_surface"] == {
+        "messages": ["regex", "bm25"]
+    }
+
+    # OpenAI's Bedrock guide documents client-side tool_search for
+    # OpenAI models on the Responses surface.
+    gpt = llmcapa.get("openai.gpt-5.5", provider="amazon")
+    assert gpt.supports("tool_search") is True
+    assert gpt.tool_search is not None
+    assert gpt.tool_search.api_surfaces == ("messages", "responses")
+
+    # An OpenAI record without function calling stays unknown.
+    sol = llmcapa.get("openai.gpt-6.1-sol", provider="amazon")
+    assert sol.supports("tool_search") is None
+    assert sol.tool_search is None
 
     # Claude 3 Haiku predates the documented compatibility cut, so its
     # Bedrock record stays unknown rather than unsupported.

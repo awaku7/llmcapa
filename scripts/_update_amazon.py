@@ -725,17 +725,24 @@ def _anthropic_catalog_id(bedrock_id: str) -> str:
     return re.sub(r"-\d{8}$", "", catalog_id)
 
 
-# Tool search (deferred tool loading) support on Bedrock, from AWS's
-# official Bedrock User Guide (https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html,
-# checked 2026-12-16): tool search is generally available for Claude
-# models through InvokeModel / InvokeModelWithResponseStream and the
-# bedrock-mantle endpoint -- not through Converse -- with regex and BM25
-# search variants, and the Anthropic compatibility list's generational
-# cut applies (Opus 4.1 and earlier do not support it).
+# Tool search (deferred tool loading) support on Bedrock has two
+# documented surfaces, derived separately below. On the Messages surface,
+# AWS's official Bedrock User Guide (https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-tool-use.html,
+# checked 2026-12-16) documents tool search as generally available for
+# Claude models through InvokeModel / InvokeModelWithResponseStream and
+# the bedrock-mantle endpoint -- not through Converse -- with regex and
+# BM25 search variants, and the Anthropic compatibility list's
+# generational cut applies (Opus 4.1 and earlier do not support it). On
+# the Responses surface, OpenAI's official "OpenAI on Amazon Bedrock"
+# guide (https://developers.openai.com/api/docs/guides/amazon-bedrock,
+# checked 2026-12-17) lists client-side tool_search as available for
+# OpenAI models on Bedrock; hosted (server-executed) tool search is not
+# available there.
 def bedrock_tool_search_support(model_id: str) -> bool | None:
-    """Return Bedrock tool search support for a model ID, or None if unknown.
+    """Return Messages-surface tool search support for a Bedrock model ID.
 
-    AWS documents tool search for Bedrock's Claude models only. Bedrock
+    Returns None when the ID is outside the documented scope. AWS
+    documents tool search for Bedrock's Claude models. Bedrock
     IDs are normalized to the Anthropic catalog ID -- a regional
     cross-Region inference prefix ("us." / "eu." / "global.") is
     stripped first -- and the generational rule in
@@ -751,11 +758,39 @@ def bedrock_tool_search_support(model_id: str) -> bool | None:
     return anthropic_tool_search_support(_anthropic_catalog_id(normalized))
 
 
+def bedrock_openai_tool_search_support(model: dict) -> bool | None:
+    """Return Responses-surface tool search support for a Bedrock record.
+
+    OpenAI's "OpenAI on Amazon Bedrock" guide documents client-side
+    tool_search for OpenAI models served through Bedrock's Responses
+    API; hosted tool search is not available on Bedrock. Only OpenAI's
+    own records are in the documented scope: other providers'
+    Responses-capable records stay unknown, as do OpenAI records
+    without Responses support or function calling.
+    """
+    extra = model.get("extra") or {}
+    if extra.get("bedrock_model_provider") != "OpenAI":
+        return None
+    if not model.get("supports_responses_api"):
+        return None
+    if not model.get("supports_function_calling"):
+        return None
+    return True
+
+
 def apply_bedrock_tool_search(models: list[dict]) -> int:
-    """Apply the Bedrock tool search derivation. Returns changes."""
+    """Apply the Bedrock tool search derivations. Returns changes.
+
+    The Messages-surface (Claude) derivation runs first; the
+    Responses-surface (OpenAI) derivation only fills records it left
+    unknown, so a documented value is never overwritten by a later
+    derivation.
+    """
     changed = 0
     for model in models:
         tool_search = bedrock_tool_search_support(str(model.get("model_id", "")))
+        if tool_search is None:
+            tool_search = bedrock_openai_tool_search_support(model)
         if tool_search is None:
             continue
         before = model.get("supports_tool_search")
@@ -1136,7 +1171,7 @@ def build(
     print(f"Bedrock Claude compaction records updated={compaction_changed}")
     print(f"Bedrock Claude Computer Use models inserted={bedrock_claude_inserted}")
     print(f"Bedrock Claude effort records mirrored={mirrored}")
-    print(f"Bedrock Claude tool search records updated={tool_search_changed}")
+    print(f"Bedrock tool search records updated={tool_search_changed}")
     return dedupe_model_ids(models)
 
 

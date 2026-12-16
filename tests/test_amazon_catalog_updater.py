@@ -536,10 +536,19 @@ def test_apply_bedrock_tool_search_sets_only_the_flag():
 
     profile = tool_search_profile("amazon")
     assert profile is not None
-    assert profile.execution == ("server", "client")
+    # Top-level execution is the intersection of the two surfaces:
+    # client only. Server execution exists on the Messages surface
+    # alone, and the regex/BM25 variants are Messages-surface names,
+    # so both live in extra keyed by surface.
+    assert profile.execution == ("client",)
     assert profile.deferred_scope == "definition"
-    assert profile.api_surfaces == ("messages",)
-    assert profile.variants == ("regex", "bm25")
+    assert profile.api_surfaces == ("messages", "responses")
+    assert profile.variants is None
+    assert profile.extra["execution_by_surface"] == {
+        "messages": ["server", "client"],
+        "responses": ["client"],
+    }
+    assert profile.extra["variants_by_surface"] == {"messages": ["regex", "bm25"]}
 
 
 def test_amazon_catalog_tool_search_matches_derivation():
@@ -553,4 +562,74 @@ def test_amazon_catalog_tool_search_matches_derivation():
         # Records carry only the flag; the detail profile is master data.
         assert "tool_search" not in model
         expected = updater.bedrock_tool_search_support(str(model.get("model_id", "")))
+        if expected is None:
+            expected = updater.bedrock_openai_tool_search_support(model)
         assert model.get("supports_tool_search") == expected, model["model_id"]
+
+
+def test_bedrock_openai_tool_search_support_scopes_to_documented_records():
+    updater = _updater()
+    base = {
+        "model_id": "openai.gpt-5.5",
+        "supports_responses_api": True,
+        "supports_function_calling": True,
+        "extra": {"bedrock_model_provider": "OpenAI"},
+    }
+    assert updater.bedrock_openai_tool_search_support(base) is True
+    # Function calling is required; without it support stays unknown.
+    assert (
+        updater.bedrock_openai_tool_search_support(
+            {**base, "supports_function_calling": False}
+        )
+        is None
+    )
+    # Responses support is required.
+    assert (
+        updater.bedrock_openai_tool_search_support(
+            {**base, "supports_responses_api": False}
+        )
+        is None
+    )
+    # Other providers' Responses-capable records are not documented.
+    assert (
+        updater.bedrock_openai_tool_search_support(
+            {
+                **base,
+                "model_id": "xai.grok-4.3",
+                "extra": {"bedrock_model_provider": "xAI"},
+            }
+        )
+        is None
+    )
+    # Records without the Bedrock provider key stay unknown.
+    assert updater.bedrock_openai_tool_search_support({**base, "extra": {}}) is None
+
+
+def test_apply_bedrock_tool_search_covers_openai_responses_records():
+    updater = _updater()
+    models = [
+        {  # documented: OpenAI record with Responses + function calling
+            "model_id": "openai.gpt-5.5",
+            "supports_responses_api": True,
+            "supports_function_calling": True,
+            "extra": {"bedrock_model_provider": "OpenAI"},
+        },
+        {  # no function calling: stays unknown
+            "model_id": "openai.gpt-6.1-sol",
+            "supports_responses_api": True,
+            "supports_function_calling": False,
+            "extra": {"bedrock_model_provider": "OpenAI"},
+        },
+        {  # another provider's Responses record: stays unknown
+            "model_id": "xai.grok-4.3",
+            "supports_responses_api": True,
+            "supports_function_calling": True,
+            "extra": {"bedrock_model_provider": "xAI"},
+        },
+    ]
+    changed = updater.apply_bedrock_tool_search(models)
+    assert changed == 1
+    assert models[0]["supports_tool_search"] is True
+    assert "tool_search" not in models[0]
+    assert "supports_tool_search" not in models[1]
+    assert "supports_tool_search" not in models[2]
