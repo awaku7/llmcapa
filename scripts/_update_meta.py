@@ -46,6 +46,7 @@ CONTRIBUTOR = {"input": 0.10, "output": 0.20, "cached_input": 0.002}
 WONDER_STANDARD = {"input": 4.0, "output": 20.0, "cached_input": 0.20}
 
 OFFICIAL_REASONING = "https://dev.meta.ai/docs/reasoning"
+OFFICIAL_TOOL_CALLING = "https://dev.meta.ai/docs/tool-calling"
 
 BASE_URL = "https://api.meta.ai/v1"
 
@@ -413,6 +414,39 @@ def reasoning_effort_values(reasoning: dict, model_id: str) -> list[str]:
     return values
 
 
+def parse_tool_search(text: str) -> bool:
+    """Whether the official tool-calling page documents tool search.
+
+    Meta's tool-calling documentation describes the built-in
+    ``tool_search`` tool together with the ``defer_loading`` marker for
+    deferred tools. Both markers must be present; a page that no longer
+    documents the mechanism yields False so support stays unset.
+    """
+    normalized = re.sub(r"\s+", " ", text).casefold()
+    return "tool_search" in normalized and "defer_loading" in normalized
+
+
+def meta_tool_search_support(row: dict, tool_search_documented: bool) -> bool | None:
+    """Return tool search support for a Meta catalog row, or None if unknown.
+
+    Meta's official tool-calling documentation states that tool search
+    runs on the Responses API and the Messages API with any model that
+    supports tool calling (https://dev.meta.ai/docs/tool-calling,
+    checked 2026-12-16). Rows the Model API does not serve -- the
+    open-weight Muse Glimmer and the subscription-only Muse Wonder
+    Full, which carry no Model API endpoint -- and rows without
+    function calling (Muse Image, Muse Voice Transcribe) stay unknown.
+    """
+    if not tool_search_documented:
+        return None
+    endpoints = (row.get("extra") or {}).get("endpoints") or []
+    if not any(endpoint.get("base_url") == BASE_URL for endpoint in endpoints):
+        return None
+    if row.get("supports_function_calling") is not True:
+        return None
+    return True
+
+
 def spark_row(
     *,
     model_id: str,
@@ -493,6 +527,7 @@ def build() -> tuple[list[dict], dict]:
         _, glimmer_text = _visit(page, OFFICIAL_GLIMMER)
         product_status, product_text = _visit(page, OFFICIAL_PRODUCT)
         reasoning_status, reasoning_text = _visit(page, OFFICIAL_REASONING)
+        tool_calling_status, tool_calling_text = _visit(page, OFFICIAL_TOOL_CALLING)
         browser.close()
 
     models_lower = models_text.casefold()
@@ -518,6 +553,10 @@ def build() -> tuple[list[dict], dict]:
         raise RuntimeError(
             "official Meta reasoning page did not render the effort table"
         ) from exc
+
+    tool_search_documented = tool_calling_status == 200 and parse_tool_search(
+        tool_calling_text
+    )
 
     table = parse_models_page(models_text)
     prices = parse_pricing(pricing_text)
@@ -724,6 +763,13 @@ def build() -> tuple[list[dict], dict]:
     )
 
     apply_context_window_overrides(models)
+    for row in models:
+        tool_search = meta_tool_search_support(row, tool_search_documented)
+        if tool_search is not None:
+            row["supports_tool_search"] = tool_search
+            # The detail profile is master data in llmcapa._masters,
+            # attached at load time; records carry only the flag.
+            row.pop("tool_search", None)
     meta = {
         "home_status": home_status,
         "models_status": models_status,
@@ -732,6 +778,8 @@ def build() -> tuple[list[dict], dict]:
         "image_capability": image_capability,
         "table_entries": len(table),
         "product_entries": len(product),
+        "tool_calling_status": tool_calling_status,
+        "tool_search_documented": tool_search_documented,
         "glimmer_text_len": len(glimmer_text),
         "home_has_spark_13": "Muse Spark 1.3" in home_text,
     }

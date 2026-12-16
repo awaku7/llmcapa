@@ -196,6 +196,41 @@ def test_tool_search_support_deepseek_and_openrouter_catalog_values():
     assert openrouter.tool_search.status == "beta"
 
 
+def test_tool_search_support_meta_and_amazon_catalog_values():
+    # Meta's official tool-calling documentation: tool search runs on
+    # the Responses and Messages APIs with any model that supports tool
+    # calling; only the parameter schema is deferred, while the tool
+    # name and description stay visible.
+    spark = llmcapa.get("muse-spark-1.3", provider="meta")
+    assert spark.supports("tool_search") is True
+    assert spark.tool_search is not None
+    assert spark.tool_search.deferred_scope == "schema"
+    assert spark.tool_search.execution == ("server", "client")
+    assert spark.tool_search.api_surfaces == ("responses", "messages")
+
+    # Muse Glimmer is open weights for local agents; the Model API does
+    # not serve it, so its tool search support stays unknown.
+    glimmer = llmcapa.get("muse-glimmer-30b", provider="meta")
+    assert glimmer.supports("tool_search") is None
+    assert glimmer.tool_search is None
+
+    # AWS's Bedrock User Guide documents tool search for Claude models
+    # through InvokeModel (not Converse), with regex and BM25 variants.
+    opus = llmcapa.get("anthropic.claude-opus-4-6-v1", provider="amazon")
+    assert opus.supports("tool_search") is True
+    assert opus.tool_search is not None
+    assert opus.tool_search.deferred_scope == "definition"
+    assert opus.tool_search.execution == ("server", "client")
+    assert opus.tool_search.api_surfaces == ("messages",)
+    assert opus.tool_search.variants == ("regex", "bm25")
+
+    # Claude 3 Haiku predates the documented compatibility cut, so its
+    # Bedrock record stays unknown rather than unsupported.
+    haiku3 = llmcapa.get("anthropic.claude-3-haiku-20240307-v1:0", provider="amazon")
+    assert haiku3.supports("tool_search") is None
+    assert haiku3.tool_search is None
+
+
 def test_tool_search_capability_round_trip():
     detail = ToolSearchCapability.from_dict(
         {
@@ -466,6 +501,8 @@ def test_tool_search_detail_attached_from_master():
         ("openai", "gpt-5.4"),
         ("anthropic", "claude-opus-4-5"),
         ("google", "gemini-3.6-flash"),
+        ("meta", "muse-spark-1.3"),
+        ("amazon", "anthropic.claude-opus-4-6-v1"),
     ):
         detail = llmcapa.tool_search_detail(model_id, provider)
         assert detail is not None
@@ -477,6 +514,8 @@ def test_tool_search_detail_attached_from_master():
         "google",
         "openrouter",
         "deepseek",
+        "meta",
+        "amazon",
     }
 
 

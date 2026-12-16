@@ -465,3 +465,92 @@ def test_amazon_claude_effort_values_match_anthropic_catalog():
         assert model.get("supports_reasoning_effort") == source.get(
             "supports_reasoning_effort"
         ), model_id
+
+
+def test_bedrock_tool_search_support_normalizes_bedrock_ids():
+    updater = _updater()
+    # Documented generations, in plain and versioned Bedrock ID shapes.
+    assert updater.bedrock_tool_search_support("anthropic.claude-opus-4-6-v1") is True
+    assert (
+        updater.bedrock_tool_search_support("anthropic.claude-haiku-4-5-20251001-v1:0")
+        is True
+    )
+    assert updater.bedrock_tool_search_support("anthropic.claude-fable-5-2") is True
+    # Regional cross-Region inference prefixes are stripped first.
+    assert (
+        updater.bedrock_tool_search_support(
+            "us.anthropic.claude-opus-4-5-20251101-v1:0"
+        )
+        is True
+    )
+    assert updater.bedrock_tool_search_support("eu.anthropic.claude-sonnet-4-5") is True
+    assert (
+        updater.bedrock_tool_search_support("global.anthropic.claude-mythos-5") is True
+    )
+    # AWS's guide states Opus 4.1 and earlier do not support tool search.
+    assert (
+        updater.bedrock_tool_search_support("anthropic.claude-opus-4-1-20250805-v1:0")
+        is False
+    )
+    assert updater.bedrock_tool_search_support("us.anthropic.claude-opus-4-1") is False
+    # Models the compatibility list does not cover stay unknown.
+    assert (
+        updater.bedrock_tool_search_support("anthropic.claude-3-haiku-20240307-v1:0")
+        is None
+    )
+    assert (
+        updater.bedrock_tool_search_support("anthropic.claude-sonnet-4-20250514-v1:0")
+        is None
+    )
+    # Non-Claude Bedrock records are outside the documented scope.
+    assert updater.bedrock_tool_search_support("amazon.nova-pro-v1:0") is None
+    assert updater.bedrock_tool_search_support("openai.gpt-6-luna") is None
+    assert updater.bedrock_tool_search_support("") is None
+
+
+def test_apply_bedrock_tool_search_sets_only_the_flag():
+    updater = _updater()
+    models = [
+        {"model_id": "anthropic.claude-opus-4-6-v1"},
+        {  # a stale wrong value is corrected, and no detail object remains
+            "model_id": "anthropic.claude-opus-4-1-20250805-v1:0",
+            "supports_tool_search": True,
+            "tool_search": {"execution": ["server"]},
+        },
+        {  # unknown generation: untouched, stale value kept as-is
+            "model_id": "anthropic.claude-sonnet-4-20250514-v1:0",
+            "supports_tool_search": True,
+        },
+        {"model_id": "amazon.nova-pro-v1:0"},
+    ]
+    changed = updater.apply_bedrock_tool_search(models)
+    assert changed == 2
+    assert models[0]["supports_tool_search"] is True
+    assert "tool_search" not in models[0]
+    assert models[1]["supports_tool_search"] is False
+    assert "tool_search" not in models[1]
+    assert models[2]["supports_tool_search"] is True
+    assert "supports_tool_search" not in models[3]
+
+    from llmcapa._masters import tool_search_profile
+
+    profile = tool_search_profile("amazon")
+    assert profile is not None
+    assert profile.execution == ("server", "client")
+    assert profile.deferred_scope == "definition"
+    assert profile.api_surfaces == ("messages",)
+    assert profile.variants == ("regex", "bm25")
+
+
+def test_amazon_catalog_tool_search_matches_derivation():
+    import json
+
+    updater = _updater()
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    for model in amazon["models"]:
+        # Records carry only the flag; the detail profile is master data.
+        assert "tool_search" not in model
+        expected = updater.bedrock_tool_search_support(str(model.get("model_id", "")))
+        assert model.get("supports_tool_search") == expected, model["model_id"]
