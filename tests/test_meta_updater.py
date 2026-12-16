@@ -240,3 +240,76 @@ def test_meta_catalog_carries_the_product_page_roster() -> None:
     )
     assert by_id["muse-spark-1.1"]["pricing"]["input_per_1m"] == 1.25
     assert by_id["muse-spark-1.3-contributor"]["pricing"]["input_per_1m"] == 0.10
+
+
+TOOL_CALLING_PAGE = """
+Tool calling
+This page covers developer-defined tools: functions you describe in
+tools and execute in your own code. The API also offers two built-in
+tools that run server-side: web_search (see search grounding) and
+tool_search, which loads your tools on demand.
+Turn it on with two changes:
+1. Add {"type": "tool_search"} to your tools array.
+2. Mark each tool you want to defer with defer_loading: true.
+"""
+
+
+def test_meta_tool_search_parser_requires_both_markers() -> None:
+    assert _update_meta.parse_tool_search(TOOL_CALLING_PAGE) is True
+    assert _update_meta.parse_tool_search("tool_search only") is False
+    assert _update_meta.parse_tool_search("defer_loading only") is False
+    assert _update_meta.parse_tool_search("no mention at all") is False
+
+
+def test_meta_tool_search_support_follows_the_documented_rule() -> None:
+    def row(**overrides):
+        base = {
+            "provider": "meta",
+            "supports_function_calling": True,
+            "extra": {"endpoints": [{"base_url": _update_meta.BASE_URL}]},
+        }
+        base.update(overrides)
+        return base
+
+    # Model API model that supports tool calling: supported.
+    assert _update_meta.meta_tool_search_support(row(), True) is True
+    # Nothing is derived when the docs page does not document the tool.
+    assert _update_meta.meta_tool_search_support(row(), False) is None
+    # No Model API endpoint (open-weight Muse Glimmer, subscription-only
+    # Muse Wonder Full): unknown.
+    assert _update_meta.meta_tool_search_support(row(extra={}), True) is None
+    assert (
+        _update_meta.meta_tool_search_support(row(extra={"endpoints": []}), True)
+        is None
+    )
+    # Endpoint but no function calling (Muse Image, Muse Voice
+    # Transcribe): unknown.
+    assert (
+        _update_meta.meta_tool_search_support(
+            row(supports_function_calling=False), True
+        )
+        is None
+    )
+
+
+def test_meta_tool_search_profile_is_master_data() -> None:
+    from llmcapa._masters import tool_search_profile
+
+    profile = tool_search_profile("meta")
+    assert profile is not None
+    assert profile.execution == ("server", "client")
+    assert profile.deferred_scope == "schema"
+    assert profile.api_surfaces == ("responses", "messages")
+
+
+def test_meta_catalog_tool_search_matches_the_updater_rule() -> None:
+    import json
+
+    payload = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "meta.json").read_text(encoding="utf-8")
+    )
+    for model in payload["models"]:
+        # Records carry only the flag; the detail profile is master data.
+        assert "tool_search" not in model
+        expected = _update_meta.meta_tool_search_support(model, True)
+        assert model.get("supports_tool_search") == expected, model["model_id"]
