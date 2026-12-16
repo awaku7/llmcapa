@@ -45,6 +45,15 @@ STANDARD = {"input": 1.25, "output": 4.25, "cached_input": 0.15}
 CONTRIBUTOR = {"input": 0.10, "output": 0.20, "cached_input": 0.002}
 WONDER_STANDARD = {"input": 4.0, "output": 20.0, "cached_input": 0.20}
 
+DEPRECATED_MODEL_IDS = {
+    # Meta announced removal from Model API and Muse Code pay-as-you-go on
+    # 2026-12-16 at 08:00 PT. The scraper currently reads the model roster
+    # and pricing, but does not parse retirement notices; keep these IDs here
+    # until retirement status is derived from the official page.
+    "muse-spark-1.2-contributor",
+    "muse-spark-1.3-contributor",
+}
+
 OFFICIAL_REASONING = "https://dev.meta.ai/docs/reasoning"
 OFFICIAL_TOOL_CALLING = "https://dev.meta.ai/docs/tool-calling"
 
@@ -489,7 +498,7 @@ def spark_row(
             "output_per_1m": pricing["output"],
             "currency": "USD",
         },
-        "deprecated": False,
+        "deprecated": model_id in DEPRECATED_MODEL_IDS,
         "aliases": [],
         "supports_realtime": False,
         "supports_json_schema": True,

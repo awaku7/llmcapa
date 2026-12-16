@@ -10,6 +10,31 @@ sys.path.insert(0, str(ROOT / "src"))
 import _update_meta
 
 
+def test_retired_muse_spark_contributor_variants_are_marked_deprecated() -> None:
+    reasoning = {"values": [], "max_models": set(), "max_excluded": set()}
+    for model_id in (
+        "muse-spark-1.2-contributor",
+        "muse-spark-1.3-contributor",
+    ):
+        row = _update_meta.spark_row(
+            model_id=model_id,
+            display=model_id,
+            tier="contributor",
+            table={},
+            reasoning=reasoning,
+        )
+        assert row["deprecated"] is True
+
+    active = _update_meta.spark_row(
+        model_id="muse-spark-1.3",
+        display="Muse Spark 1.3",
+        tier="standard",
+        table={},
+        reasoning=reasoning,
+    )
+    assert active["deprecated"] is False
+
+
 def test_meta_parser_handles_current_models_page_prose() -> None:
     text = (
         "Muse Wonder takes text, image, video, audio, and PDF input, returns text, "

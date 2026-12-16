@@ -89,15 +89,19 @@ def test_openai_catalog_has_no_o_series_records_left():
         assert model_id not in ids
 
 
-def test_no_catalog_contains_deprecated_models():
+def test_catalog_deprecations_match_announced_meta_spark_retirements():
+    expected = {
+        ("meta", "muse-spark-1.2-contributor"),
+        ("meta", "muse-spark-1.3-contributor"),
+    }
+    actual = set()
     data_dir = ROOT / "src" / "llmcapa" / "data"
     for path in sorted(data_dir.glob("*.json")):
         catalog = json.loads(path.read_text(encoding="utf-8"))
         for model in catalog.get("models", []):
-            assert model.get("deprecated") is not True, (
-                path.name,
-                model.get("model_id"),
-            )
+            if model.get("deprecated") is True:
+                actual.add((path.stem, model.get("model_id")))
+    assert actual == expected
 
 
 def test_gateway_catalogs_do_not_carry_retired_models():
