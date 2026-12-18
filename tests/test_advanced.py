@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import llmcapa
-from llmcapa import Capability, ToolSearchCapability
+from llmcapa import Capability, PromptCacheCapability, ToolSearchCapability
 
 
 def test_estimate_cost():
@@ -280,6 +280,64 @@ def test_tool_search_capability_round_trip():
     assert Capability.from_dict(cap.to_dict()).tool_search == cap.tool_search
     # The detail object is omitted from the dict form when unset.
     assert "tool_search" not in Capability(provider="x", model_id="y").to_dict()
+
+
+def test_prompt_cache_capability_round_trip():
+    detail = PromptCacheCapability.from_dict(
+        {
+            "explicit": True,
+            "implicit": False,
+            "min_tokens": 1024,
+            "max_checkpoints": 4,
+            "ttls": ["5m", "1h"],
+            "fields": ["system", "messages", "tools"],
+            "endpoints": {"bedrock-runtime": {"explicit": True, "min_tokens": 1024}},
+            "future_field": "kept",
+        }
+    )
+    assert detail.ttls == ("5m", "1h")
+    assert detail.fields == ("system", "messages", "tools")
+    assert detail.extra == {"future_field": "kept"}
+    assert detail.to_dict()["ttls"] == ["5m", "1h"]
+
+    cap = Capability.from_dict(
+        {
+            "provider": "amazon",
+            "model_id": "example",
+            "supports_prompt_cache": True,
+            "prompt_cache": {"explicit": True, "implicit": False},
+        }
+    )
+    assert cap.prompt_cache is not None
+    assert cap.supports("prompt_cache") is True
+    assert Capability.from_dict(cap.to_dict()).prompt_cache == cap.prompt_cache
+    # The flag and detail object are omitted from the dict form when unset.
+    plain = Capability(provider="x", model_id="y").to_dict()
+    assert "prompt_cache" not in plain
+    assert "supports_prompt_cache" not in plain
+    assert Capability(provider="x", model_id="y").supports("prompt_cache") is None
+
+
+def test_bedrock_prompt_cache_catalog_values():
+    # Sonnet 4.6's card states explicit caching with 5m/1h TTLs and no
+    # implicit caching.
+    sonnet = llmcapa.get("anthropic.claude-sonnet-4-6", provider="amazon")
+    assert sonnet.supports("prompt_cache") is True
+    assert sonnet.prompt_cache is not None
+    assert sonnet.prompt_cache.explicit is True
+    assert sonnet.prompt_cache.implicit is False
+    assert sonnet.prompt_cache.min_tokens == 1024
+    assert sonnet.prompt_cache.ttls == ("5m", "1h")
+
+    # GPT-6 Sol's only TTL is 30 minutes (guide table).
+    sol = llmcapa.get("openai.gpt-6-sol", provider="amazon")
+    assert sol.prompt_cache is not None
+    assert sol.prompt_cache.ttls == ("30m",)
+
+    # Llama cards state nothing about prompt caching: unknown, not False.
+    llama = llmcapa.get("meta.llama3-1-405b-instruct-v1:0", provider="amazon")
+    assert llama.supports("prompt_cache") is None
+    assert llama.prompt_cache is None
 
 
 def test_reasoning_mode_is_separate_from_reasoning_effort():
