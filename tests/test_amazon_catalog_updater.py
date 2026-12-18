@@ -820,3 +820,74 @@ def test_amazon_catalog_prompt_cache_records():
             assert model.get("supports_prompt_cache") == updater._prompt_cache_flag(
                 model["prompt_cache"]
             ), model["model_id"]
+
+
+COMBINED_ENDPOINT_CACHE_CARD = """# Claude Example
+
+## Capabilities and Features
+
+**Features supported using `bedrock-runtime` endpoint**
+
+| **Supported** | **Not Supported** |
+| --- | --- |
+| + ![supported](icon-yes.png) [Response streaming](streaming.html) — Yes | + ![not-supported](icon-no.png) [Implicit Prompt Caching](prompt-caching.html#prompt-caching-implicit) — No |
+
+***Prompt caching using `bedrock-runtime` and `bedrock-mantle` endpoints***
+
+| **Prompt caching supported** | **Min tokens per cache checkpoint** | **Max cache checkpoints per request** | **Supported TTL** | **Fields that accept prompt cache checkpoint** |
+| --- | --- | --- | --- | --- |
+| Yes | 512 | 4 | 5 minutes, 1 hour | system, messages, and tools |
+"""
+
+
+def test_parse_prompt_caching_combined_endpoint_heading():
+    updater = _updater()
+    cache = updater._parse_prompt_caching(COMBINED_ENDPOINT_CACHE_CARD)
+    assert cache is not None
+    # The table header drops the word "Explicit" and states a plain Yes;
+    # for these cards the table still describes explicit caching.
+    assert cache["explicit"] is True
+    assert cache["implicit"] is False
+    assert cache["min_tokens"] == 512
+    assert cache["ttls"] == ["5m", "1h"]
+    # One heading naming two endpoints applies the detail to both.
+    assert cache["endpoints"]["bedrock-runtime"]["explicit"] is True
+    assert cache["endpoints"]["bedrock-mantle"]["min_tokens"] == 512
+    assert updater._prompt_cache_flag(cache) is True
+
+
+def test_enrich_prompt_cache_sets_support_on_existing_detail():
+    updater = _updater()
+    rows = updater._parse_prompt_caching_page(PROMPT_CACHING_PAGE)
+    models = [
+        {
+            "model_id": "anthropic.claude-sonnet-4-6",
+            "aliases": [],
+            "prompt_cache": {"implicit": False},
+        }
+    ]
+    changed = updater.enrich_prompt_cache_from_page(models, rows)
+    assert changed == 1
+    cache = models[0]["prompt_cache"]
+    assert cache["explicit"] is True
+    assert cache["min_tokens"] == 1024
+    assert models[0]["supports_prompt_cache"] is True
+
+
+def test_amazon_catalog_prompt_cache_fable_records():
+    import json
+
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+    for model_id in (
+        "anthropic.claude-fable-5-1",
+        "anthropic.claude-fable-5-2",
+        "anthropic.claude-mythos-5-1",
+        "anthropic.claude-mythos-5-2",
+    ):
+        model = by_id[model_id]
+        assert model["supports_prompt_cache"] is True
+        assert model["prompt_cache"]["explicit"] is True
+        assert model["prompt_cache"]["min_tokens"] == 512

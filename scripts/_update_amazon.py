@@ -385,20 +385,33 @@ def _caching_feature(text: str, kind: str) -> tuple[bool | None, list[str]]:
     return status, apis
 
 
-def _caching_sections(markdown: str) -> list[tuple[str | None, str]]:
-    """Split a card at its 'using `bedrock-x` endpoint' section headings."""
+def _caching_sections(markdown: str) -> list[tuple[tuple[str, ...], str]]:
+    """Split a card at its 'using `bedrock-x` endpoint(s)' section headings.
+
+    A heading may name several endpoints at once ("using `bedrock-runtime`
+    and `bedrock-mantle` endpoints"); the section then applies to each.
+    Sections before the first heading carry an empty endpoint tuple.
+    """
     matches = list(
-        re.finditer(r"using\s+`(bedrock-[a-z-]+)`\s+endpoint", markdown, re.IGNORECASE)
+        re.finditer(
+            r"using\s+((?:`bedrock-[a-z-]+`)(?:\s*(?:,|and)\s*`bedrock-[a-z-]+`)*)"
+            r"\s+endpoints?",
+            markdown,
+            re.IGNORECASE,
+        )
     )
     if not matches:
-        return [(None, markdown)]
-    sections: list[tuple[str | None, str]] = [(None, markdown[: matches[0].start()])]
+        return [((), markdown)]
+    sections: list[tuple[tuple[str, ...], str]] = [((), markdown[: matches[0].start()])]
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown)
         heading = re.search(r"\n## ", markdown[match.end() : end])
         if heading:
             end = match.end() + heading.start()
-        sections.append((match.group(1).lower(), markdown[match.start() : end]))
+        endpoints = tuple(
+            name.lower() for name in re.findall(r"`(bedrock-[a-z-]+)`", match.group(1))
+        )
+        sections.append((endpoints, markdown[match.start() : end]))
     return sections
 
 
@@ -414,12 +427,12 @@ def _parse_prompt_caching(markdown: str) -> dict | None:
         return None
     endpoints: dict[str, dict] = {}
     loose: dict = {}
-    for endpoint, text in _caching_sections(markdown):
+    for section_endpoints, text in _caching_sections(markdown):
         entry: dict = {}
         for headers, rows in _markdown_tables(text):
             normalized = [_clean_markdown(header).lower() for header in headers]
             if not rows or not any(
-                "explicit prompt caching supported" in header for header in normalized
+                "prompt caching supported" in header for header in normalized
             ):
                 continue
 
@@ -429,7 +442,12 @@ def _parse_prompt_caching(markdown: str) -> dict | None:
                 )
                 return _row[index] if index is not None and index < len(_row) else ""
 
-            value = _supported(cell("explicit prompt caching supported"))
+            value = _supported(cell("prompt caching supported"))
+            if value is None:
+                # Some cards state a plain Yes/No here instead of icon markup.
+                plain = _clean_markdown(cell("prompt caching supported")).lower()
+                if plain in {"yes", "no"}:
+                    value = plain == "yes"
             if value is not None:
                 entry["explicit"] = value
             minimum = _cache_min_tokens(cell("min"))
@@ -452,13 +470,14 @@ def _parse_prompt_caching(markdown: str) -> dict | None:
                 entry.setdefault(f"{key}_apis", apis)
         if not entry:
             continue
-        if endpoint is None:
+        if not section_endpoints:
             for key, value in entry.items():
                 loose.setdefault(key, value)
         else:
-            merged = endpoints.setdefault(endpoint, {})
-            for key, value in entry.items():
-                merged.setdefault(key, value)
+            for endpoint in section_endpoints:
+                merged = endpoints.setdefault(endpoint, {})
+                for key, value in entry.items():
+                    merged.setdefault(key, value)
     if not endpoints and not loose:
         return None
     sources = [
@@ -579,6 +598,13 @@ def enrich_prompt_cache_from_page(
             if cache.get(key) is None:
                 cache[key] = value
                 filled = True
+        if cache.get("explicit") is None:
+            cache["explicit"] = True
+            filled = True
+        flag = _prompt_cache_flag(cache)
+        if flag is not None and model.get("supports_prompt_cache") != flag:
+            model["supports_prompt_cache"] = flag
+            filled = True
         if filled:
             changed += 1
     return changed
