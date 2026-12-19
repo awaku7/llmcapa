@@ -858,6 +858,22 @@ def parse_bedrock_model_card(markdown: str, source_url: str) -> dict | None:
             }
             for endpoint, values in surfaces.items()
         }
+    if model_id.startswith("openai."):
+        effort_values, effort_default = _parse_reasoning_effort_section(markdown)
+        if effort_values:
+            record["reasoning_effort_values"] = effort_values
+            detail: dict = {"forms": ["effort"]}
+            detail["surfaces"] = [
+                api
+                for api in ("responses", "chat_completions")
+                if any(
+                    endpoint.get(api)
+                    for endpoint in (record.get("api_surfaces") or {}).values()
+                )
+            ]
+            if effort_default:
+                detail["effort_default"] = effort_default
+            record["reasoning_detail"] = detail
     prompt_cache = _parse_prompt_caching(markdown)
     if prompt_cache is not None:
         record["prompt_cache"] = prompt_cache
@@ -1343,6 +1359,166 @@ def _parse_overview_matrix(markdown: str) -> tuple[dict[str, bool], dict[str, bo
     return apis, endpoints
 
 
+def _parse_reasoning_effort_section(markdown: str) -> tuple[list[str], str | None]:
+    """Effort values and default from a card's Reasoning effort section.
+
+    OpenAI cards state them in prose: "Set reasoning effort to `none`,
+    `low`, ... The default is `medium`." Returns ([], None) when the
+    card has no such section.
+    """
+    match = re.search(
+        r"\*\*Reasoning effort\*\*\s*\n(.*?)(?:\n\s*\n|\Z)",
+        markdown,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        return [], None
+    text = match.group(1)
+    values: list[str] = []
+    sentence = re.search(r"Set reasoning effort to ([^.]+)\.", text, re.IGNORECASE)
+    if sentence:
+        values = re.findall(r"`([a-z]+)`", sentence.group(1))
+        if not values:
+            values = [
+                word.strip().strip("`")
+                for word in re.split(r",|\bor\b", sentence.group(1))
+                if word.strip()
+            ]
+    default_match = re.search(r"default is `?([a-z]+)`?", text, re.IGNORECASE)
+    return values, (default_match.group(1) if default_match else None)
+
+
+def bedrock_reasoning_detail(model: dict) -> dict | None:
+    """Reasoning control detail for a Bedrock model record.
+
+    Derived from AWS's Claude thinking pages (extended thinking and
+    adaptive thinking in the Bedrock user guide) and the Nova user
+    guide's extended-thinking page. Those pages document the Messages
+    request format; their worked examples are InvokeModel bodies, and
+    the adaptive page documents the same objects on Converse through
+    additionalModelRequestFields. Returns None for families whose
+    reasoning control is not documented there.
+    """
+    model_id = str(model.get("model_id", "")).lower()
+    surfaces = model.get("api_surfaces") or {}
+
+    def offered(api: str) -> bool | None:
+        if not surfaces:
+            return None
+        return any(
+            isinstance(endpoint, dict) and endpoint.get(api)
+            for endpoint in surfaces.values()
+        )
+
+    if model_id.startswith("anthropic."):
+        detail: dict = {}
+        if "fable" in model_id or "mythos" in model_id:
+            # Adaptive only; thinking cannot be disabled (a disabled
+            # request is a 400), and adaptive runs by default.
+            detail.update(
+                forms=["adaptive"],
+                can_disable=False,
+                default_on=True,
+                effort_default="high",
+            )
+        elif "opus-5-5" in model_id:
+            detail.update(
+                forms=["adaptive"],
+                can_disable=False,
+                default_on=True,
+                effort_default="medium",
+            )
+        elif any(
+            part in model_id
+            for part in ("opus-5", "sonnet-5-5", "sonnet-5", "haiku-5-5")
+        ):
+            # Disabling works only at effort high or below.
+            detail.update(
+                forms=["adaptive"],
+                can_disable=True,
+                default_on=True,
+                effort_default="medium" if "haiku-5-5" in model_id else "high",
+                extra={"disable_condition": "effort_up_to_high"},
+            )
+        elif "opus-4-7" in model_id or "opus-4-8" in model_id:
+            detail.update(
+                forms=["adaptive"],
+                can_disable=True,
+                default_on=False,
+                effort_default="high",
+            )
+        elif "opus-4-6" in model_id or "sonnet-4-6" in model_id:
+            # Both forms; the budget form is deprecated but accepted.
+            detail.update(
+                forms=["adaptive", "budget"],
+                budget_deprecated=True,
+                can_disable=True,
+                default_on=False,
+                effort_default="high",
+            )
+        elif any(
+            part in model_id
+            for part in (
+                "haiku-4-5",
+                "sonnet-4-5",
+                "opus-4-5",
+                "sonnet-4-v1",
+                "opus-4-v1",
+                "3-7-sonnet",
+            )
+        ):
+            detail.update(forms=["budget"], can_disable=True, default_on=False)
+        else:
+            return None
+        documented: list[str] = []
+        if offered("messages") is not False:
+            documented.append("messages")
+        if offered("invoke") is not False:
+            documented.append("invoke")
+        # The adaptive page documents the same thinking objects on
+        # Converse via additionalModelRequestFields.
+        if "adaptive" in detail["forms"] and offered("converse") is not False:
+            documented.append("converse")
+        detail["surfaces"] = documented
+        return detail
+    if "nova-2-lite" in model_id:
+        # Nova user guide: reasoningConfig with type enabled/disabled
+        # and maxReasoningEffort low/medium/high, shown on Converse.
+        return {
+            "forms": ["effort"],
+            "surfaces": ["converse"],
+            "can_disable": True,
+            "default_on": False,
+        }
+    return None
+
+
+def apply_bedrock_reasoning_detail(models: list[dict]) -> int:
+    """Set reasoning_detail (and aligned flags) from the derivations."""
+    changed = 0
+    for model in models:
+        derived = bedrock_reasoning_detail(model)
+        if derived is None:
+            continue
+        if model.get("reasoning_detail") != derived:
+            model["reasoning_detail"] = derived
+            changed += 1
+        model_id = str(model.get("model_id", "")).lower()
+        if model_id.startswith("anthropic."):
+            budget = "budget" in derived["forms"]
+            if model.get("supports_thinking_budget") is not budget:
+                model["supports_thinking_budget"] = budget
+                changed += 1
+        if "nova-2-lite" in model_id:
+            if model.get("reasoning_effort_values") != ["low", "medium", "high"]:
+                model["reasoning_effort_values"] = ["low", "medium", "high"]
+                changed += 1
+            if model.get("supports_reasoning_effort") is not True:
+                model["supports_reasoning_effort"] = True
+                changed += 1
+    return changed
+
+
 def _invoke_availability(model: dict) -> bool | None:
     """Whether Invoke is offered: True, affirmatively False, or None.
 
@@ -1535,6 +1711,8 @@ def _merge_official_model(existing: dict, official: dict) -> dict:
         "supports_invoke",
         "api_surfaces",
         "invoke_format",
+        "reasoning_detail",
+        "reasoning_effort_values",
         "knowledge_cutoff",
         "deprecated",
         "license_type",
@@ -1667,6 +1845,7 @@ def build(
     mirrored = mirror_claude_effort_values(models)
     tool_search_changed = apply_bedrock_tool_search(models)
     invoke_format_changed = apply_bedrock_invoke_format(models)
+    reasoning_detail_changed = apply_bedrock_reasoning_detail(models)
     try:
         compaction_changed = apply_bedrock_compaction(
             models, fetch_bedrock_compaction_models()
@@ -1681,6 +1860,7 @@ def build(
     print(f"Bedrock Claude effort records mirrored={mirrored}")
     print(f"Bedrock tool search records updated={tool_search_changed}")
     print(f"Bedrock invoke format records updated={invoke_format_changed}")
+    print(f"Bedrock reasoning detail records updated={reasoning_detail_changed}")
     return dedupe_model_ids(models)
 
 

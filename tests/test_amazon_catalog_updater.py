@@ -1133,3 +1133,90 @@ def test_merge_official_model_matrix_backed_flags_refresh():
         existing, {"model_id": "x", "supports_anthropic_api": False}
     )
     assert merged["supports_anthropic_api"] is True
+
+
+def test_parse_openai_reasoning_effort_section():
+    updater = _updater()
+    model = updater.parse_bedrock_model_card(OPENAI_CARD, "https://aws.example/luna")
+    assert model is not None
+    assert model["reasoning_effort_values"] == ["low", "medium", "high", "max"]
+    assert model["reasoning_detail"] == {
+        "forms": ["effort"],
+        "surfaces": ["responses", "chat_completions"],
+    }
+
+
+def test_bedrock_reasoning_detail_derivations():
+    updater = _updater()
+
+    def detail(model_id, **extra):
+        return updater.bedrock_reasoning_detail({"model_id": model_id, **extra})
+
+    dual = detail("anthropic.claude-sonnet-4-6")
+    assert dual["forms"] == ["adaptive", "budget"]
+    assert dual["budget_deprecated"] is True
+    assert dual["can_disable"] is True
+    assert dual["default_on"] is False
+    adaptive_only = detail("anthropic.claude-opus-4-8")
+    assert adaptive_only["forms"] == ["adaptive"]
+    assert adaptive_only["default_on"] is False
+    fable = detail("anthropic.claude-fable-5-1")
+    assert fable["forms"] == ["adaptive"]
+    assert fable["can_disable"] is False
+    assert fable["default_on"] is True
+    assert detail("anthropic.claude-opus-5-5")["can_disable"] is False
+    assert detail("anthropic.claude-opus-5-5")["effort_default"] == "medium"
+    sonnet5 = detail("anthropic.claude-sonnet-5")
+    assert sonnet5["extra"] == {"disable_condition": "effort_up_to_high"}
+    budget_only = detail("anthropic.claude-haiku-4-5")
+    assert budget_only["forms"] == ["budget"]
+    # Budget-only models have no documented Converse passthrough.
+    assert "converse" not in budget_only["surfaces"]
+    nova = detail("amazon.nova-2-lite-v1:0")
+    assert nova == {
+        "forms": ["effort"],
+        "surfaces": ["converse"],
+        "can_disable": True,
+        "default_on": False,
+    }
+    # Undocumented families stay unknown.
+    assert detail("qwen.qwen3-32b-v1:0") is None
+    assert detail("deepseek.v3.2") is None
+
+
+def test_amazon_catalog_reasoning_detail():
+    import json
+
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+    assert sum(1 for m in amazon["models"] if "reasoning_detail" in m) >= 24
+    sonnet = by_id["anthropic.claude-sonnet-4-6"]
+    assert sonnet["reasoning_detail"]["forms"] == ["adaptive", "budget"]
+    assert sonnet["supports_thinking_budget"] is True
+    opus48 = by_id["anthropic.claude-opus-4-8"]
+    assert opus48["reasoning_detail"]["forms"] == ["adaptive"]
+    assert opus48["supports_thinking_budget"] is False
+    assert by_id["anthropic.claude-haiku-4-5"]["supports_thinking_budget"] is True
+    assert (
+        by_id["anthropic.claude-fable-5-2"]["reasoning_detail"]["can_disable"] is False
+    )
+    nova = by_id["amazon.nova-2-lite-v1:0"]
+    assert nova["reasoning_effort_values"] == ["low", "medium", "high"]
+    assert nova["supports_reasoning_effort"] is True
+    gpt = by_id["openai.gpt-6-sol"]
+    assert gpt["reasoning_effort_values"] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    assert gpt["reasoning_detail"]["effort_default"] == "medium"
+    # The budget flag agrees with the recorded forms for Claude records.
+    for model in amazon["models"]:
+        detail = model.get("reasoning_detail")
+        if detail and model["model_id"].startswith("anthropic."):
+            assert model["supports_thinking_budget"] == ("budget" in detail["forms"])
