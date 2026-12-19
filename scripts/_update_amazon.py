@@ -1536,6 +1536,7 @@ def _merge_official_model(existing: dict, official: dict) -> dict:
             "supports_anthropic_api",
             "supports_responses_api",
             "supports_chat_completion",
+            "supports_invoke",
         }
         if "api_surfaces" in official
         else set()

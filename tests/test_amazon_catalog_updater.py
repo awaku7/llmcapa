@@ -1087,6 +1087,17 @@ def test_merge_official_model_matrix_backed_flags_refresh():
     }
     merged = updater._merge_official_model(existing, official)
     assert merged["supports_anthropic_api"] is False
+    # supports_invoke comes from the same card parse, so it refreshes
+    # together with the matrix-backed flags.
+    merged = updater._merge_official_model(
+        {"model_id": "x", "supports_invoke": True},
+        {
+            "model_id": "x",
+            "supports_invoke": False,
+            "api_surfaces": {"bedrock-runtime": {"invoke": False}},
+        },
+    )
+    assert merged["supports_invoke"] is False
     # Without the matrix, the conservative keep still applies.
     merged = updater._merge_official_model(
         existing, {"model_id": "x", "supports_anthropic_api": False}
