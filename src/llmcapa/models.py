@@ -351,6 +351,46 @@ class InvokeFormatCapability:
 
 
 @dataclass(frozen=True)
+class ReasoningDetailCapability:
+    """How a model's reasoning is controlled, beyond the flat flags.
+
+    ``forms`` lists the documented control forms: ``"budget"`` (a token
+    budget enables thinking), ``"adaptive"`` (the model decides depth,
+    steered by effort), and ``"effort"`` (an effort level is the only
+    control). ``surfaces`` lists the APIs on which the control is
+    documented. ``can_disable`` says whether thinking can be turned off
+    entirely; ``default_on`` whether it runs when the request does not
+    mention thinking; ``budget_deprecated`` marks a budget form that the
+    provider still accepts but has deprecated; ``effort_default`` is the
+    documented default effort level. ``None`` fields are unverified.
+    """
+
+    forms: list[str] = field(default_factory=list)
+    surfaces: list[str] = field(default_factory=list)
+    can_disable: bool | None = None
+    default_on: bool | None = None
+    budget_deprecated: bool | None = None
+    effort_default: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ReasoningDetailCapability:
+        """Create reasoning detail metadata from JSON data."""
+        values = dict(data)
+        known = {field for field in cls.__dataclass_fields__ if field != "extra"}  # type: ignore[attr-defined]
+        extra = dict(values.get("extra") or {})
+        for key in tuple(values):
+            if key != "extra" and key not in known:
+                extra[key] = values.pop(key)
+        values["extra"] = extra
+        return cls(**values)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return reasoning detail metadata in JSON-compatible form."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class ComputerUseCapability:
     """Normalized Computer Use / CUA capability information."""
 
@@ -961,6 +1001,7 @@ class Capability:
     supports_invoke: bool | None = None
     api_surfaces: dict[str, Any] | None = None
     invoke_format: InvokeFormatCapability | None = None
+    reasoning_detail: ReasoningDetailCapability | None = None
 
     def supports(self, feature: Feature | str) -> bool | None:
         """Return True if the model supports the given feature.
@@ -1460,6 +1501,10 @@ class Capability:
             d.pop("invoke_format", None)
         else:
             d["invoke_format"] = self.invoke_format.to_dict()
+        if self.reasoning_detail is None:
+            d.pop("reasoning_detail", None)
+        else:
+            d["reasoning_detail"] = self.reasoning_detail.to_dict()
         if self.image is None:
             d.pop("image", None)
         else:
@@ -1543,6 +1588,12 @@ class Capability:
                         value
                         if isinstance(value, InvokeFormatCapability)
                         else InvokeFormatCapability.from_dict(value)
+                    )
+                elif key == "reasoning_detail" and value is not None:
+                    kwargs[key] = (
+                        value
+                        if isinstance(value, ReasoningDetailCapability)
+                        else ReasoningDetailCapability.from_dict(value)
                     )
                 elif key == "image" and value is not None:
                     kwargs[key] = (
