@@ -947,14 +947,20 @@ def parse_image_prices(text: str) -> dict[str, float]:
     """Per-model Muse Image prices from the pricing page's table.
 
     The table pairs each model ID with its rate ("muse-image-2.0 ...
-    $0.01 per image"); the price nearest after each ID is that model's.
+    $0.01 per image"); the price nearest after each ID is that model's,
+    and the search stops at the next model ID so a price is never
+    borrowed from another model's row.
     A model the table does not price stays absent: its price is never
     filled in from a default.
     """
     normalized = re.sub(r"\s+", " ", text.replace("|", " "))
     prices: dict[str, float] = {}
-    for match in _IMAGE_MODEL_ID.finditer(normalized):
-        price = _IMAGE_PRICE.search(normalized, match.end(), match.end() + 120)
+    matches = list(_IMAGE_MODEL_ID.finditer(normalized))
+    for index, match in enumerate(matches):
+        window_end = match.end() + 120
+        if index + 1 < len(matches):
+            window_end = min(window_end, matches[index + 1].start())
+        price = _IMAGE_PRICE.search(normalized, match.end(), window_end)
         if price:
             prices.setdefault(match.group(0), float(price.group(1)))
     return prices

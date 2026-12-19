@@ -712,6 +712,20 @@ def test_meta_image_roster_and_prices_are_derived() -> None:
     assert "price_per_image" not in unpriced["extra"]
 
 
+def test_meta_image_prices_never_cross_into_the_next_models_row() -> None:
+    # Different per-model prices: each model keeps its own.
+    text = "muse-image-1.0 $0.02 per image muse-image-2.0 $0.01 per image"
+    assert _update_meta.parse_image_prices(text) == {
+        "muse-image-1.0": 0.02,
+        "muse-image-2.0": 0.01,
+    }
+
+    # A model whose row carries no price must not inherit the next
+    # model's price.
+    text = "muse-image-1.0 muse-image-2.0 $0.01 per image"
+    assert _update_meta.parse_image_prices(text) == {"muse-image-2.0": 0.01}
+
+
 def test_meta_image_retirement_requires_an_explicit_statement() -> None:
     assert (
         _update_meta._image_retired(
