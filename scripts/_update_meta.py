@@ -3,8 +3,14 @@
 Sources (Playwright live):
 - Models: https://dev.meta.ai/docs/getting-started/models
 - Pricing: https://dev.meta.ai/docs/pricing-rate-limits
+- Image: https://dev.meta.ai/docs/image-generation and
+  https://dev.meta.ai/docs/muse-image (image model roster)
 - Top: https://dev.meta.ai/ (model lineup)
-- Glimmer: https://research.meta.ai/blog/introducing-muse-glimmer-open-agentic-model
+- Glimmer: https://dev.meta.ai/docs/muse-glimmer (version table),
+  https://dev.meta.ai/docs/muse-glimmer/get-the-model (checkpoints),
+  https://dev.meta.ai/docs/muse-glimmer/prompting (effort levels,
+  knowledge cutoff), and the 1.0 launch post
+  https://research.meta.ai/blog/introducing-muse-glimmer-open-agentic-model
 
 This catalog covers Meta's own Model API (Muse family) only and never reads
 OpenRouter. Llama weight distribution (Hugging Face etc.) and Azure-hosted
@@ -35,9 +41,19 @@ OFFICIAL_MODELS = "https://dev.meta.ai/docs/models"
 OFFICIAL_PRICING = "https://dev.meta.ai/docs/pricing-rate-limits"
 OFFICIAL_PRODUCT = "https://dev.meta.ai/products/meta-model-api"
 OFFICIAL_IMAGE_GENERATION = "https://dev.meta.ai/docs/image-generation"
+OFFICIAL_MUSE_IMAGE = "https://dev.meta.ai/docs/muse-image"
 OFFICIAL_GLIMMER = (
     "https://research.meta.ai/blog/introducing-muse-glimmer-open-agentic-model"
 )
+OFFICIAL_GLIMMER_DOCS = "https://dev.meta.ai/docs/muse-glimmer"
+OFFICIAL_GLIMMER_GET_MODEL = "https://dev.meta.ai/docs/muse-glimmer/get-the-model"
+OFFICIAL_GLIMMER_PROMPTING = "https://dev.meta.ai/docs/muse-glimmer/prompting"
+
+# Muse Glimmer versions whose most specific official page is not the
+# docs page's version table: 1.0 predates the table, so its record
+# keeps the launch post as its source. Later versions are sourced
+# from the version table itself.
+GLIMMER_VERSION_SOURCES = {"1.0": OFFICIAL_GLIMMER}
 
 # Official Standard / Contributor token pricing (USD / 1M tokens).
 # Source: OFFICIAL_PRICING.
@@ -155,12 +171,6 @@ def parse_pricing(text: str) -> dict:
             "input": float(con.group(2)),
             "output": float(con.group(3)),
         }
-    voice = re.search(r"Audio processed \$([0-9.]+) per hour", normalized)
-    if voice:
-        out["voice_per_hour"] = float(voice.group(1))
-    image = re.search(r"billed at a flat \$([0-9.]+) per generated image", normalized)
-    if image:
-        out["image_per_image"] = float(image.group(1))
     return out
 
 
@@ -463,6 +473,570 @@ def meta_tool_search_support(row: dict, tool_search_documented: bool) -> bool | 
     return True
 
 
+_GLIMMER_VERSION_CELL = re.compile(r"Muse Glimmer (\d+\.\d+)")
+_GLIMMER_TABLE_LABELS = (
+    "Parameters",
+    "Input",
+    "Output",
+    "Context window",
+    "Chat format",
+    "Checkpoints",
+    "Hugging Face",
+)
+_GLIMMER_REQUIRED_ROWS = ("Parameters", "Input", "Output", "Context window")
+_GLIMMER_MODALITIES = {
+    "text": "text",
+    "image": "image",
+    "images": "image",
+    "video": "video",
+    "audio": "audio",
+    "file": "file",
+    "files": "file",
+    "pdf": "file",
+}
+_GLIMMER_MODALITY_ORDER = ("text", "image", "video", "file", "audio")
+_GLIMMER_EFFORT_VALUES = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+
+def _glimmer_cells(text: str) -> list[str]:
+    """Flatten rendered page text into a stream of table cells.
+
+    Playwright exposes table cells as tab-separated text; the earlier
+    one-cell-per-line representation flattens the same way.
+    """
+    cells: list[str] = []
+    for raw_line in text.splitlines():
+        for cell in raw_line.split("\t"):
+            cell = cell.strip()
+            if cell:
+                cells.append(cell)
+    return cells
+
+
+def parse_glimmer_versions(text: str) -> dict[str, dict[str, str]]:
+    """Parse the version table on the Muse Glimmer docs page.
+
+    Returns {version: {row label: cell text}} in table order. The table
+    is the roster of Muse Glimmer versions: a version Meta adds to the
+    table is picked up by the next refresh, and a table whose required
+    rows cannot be read raises instead of silently dropping a version.
+    """
+    cells = _glimmer_cells(text)
+    start = 0
+    while start < len(cells):
+        if _GLIMMER_VERSION_CELL.fullmatch(cells[start]) is None:
+            start += 1
+            continue
+        versions: list[str] = []
+        index = start
+        while index < len(cells):
+            match = _GLIMMER_VERSION_CELL.fullmatch(cells[index])
+            if match is None:
+                break
+            versions.append(match.group(1))
+            index += 1
+        rows: dict[str, list[str]] = {}
+        cursor = index
+        while cursor < len(cells) and cells[cursor] in _GLIMMER_TABLE_LABELS:
+            label = cells[cursor]
+            values = cells[cursor + 1 : cursor + 1 + len(versions)]
+            if len(values) < len(versions):
+                break
+            rows[label] = values
+            cursor += 1 + len(versions)
+        if all(label in rows for label in _GLIMMER_REQUIRED_ROWS):
+            return {
+                version: {label: rows[label][i] for label in rows}
+                for i, version in enumerate(versions)
+            }
+        start = index
+    raise ValueError("Glimmer docs page lists no version table")
+
+
+_GLIMMER_REPO = re.compile(r"meta-models/(Muse-Glimmer[-\w.]*)")
+_GLIMMER_BASE_REPO = re.compile(r"Muse-Glimmer-\d+(?:\.\d+)?B")
+_GLIMMER_VERSIONED_BASE_REPO = re.compile(r"Muse-Glimmer-(\d+\.\d+)-\d+(?:\.\d+)?B")
+
+
+def parse_glimmer_repos(text: str) -> list[str]:
+    """The Muse Glimmer checkpoint repositories the docs name, in order."""
+    repos: list[str] = []
+    for match in _GLIMMER_REPO.finditer(text):
+        repo = match.group(1).rstrip(".")
+        if repo not in repos:
+            repos.append(repo)
+    return repos
+
+
+def glimmer_base_repos(
+    versions: dict[str, dict[str, str]], repos: list[str]
+) -> dict[str, str]:
+    """Map each version to its base (full-precision) checkpoint repository.
+
+    The base repository is named after the version and size alone
+    (Muse-Glimmer-1.5-30B); quantized and draft checkpoints carry extra
+    suffixes. The original release's repository carries no version
+    (Muse-Glimmer-30B) and belongs to the one version without a
+    versioned repository. Anything ambiguous raises: a catalog model
+    ID is never guessed.
+    """
+    versioned: dict[str, str] = {}
+    unversioned: list[str] = []
+    for repo in repos:
+        match = _GLIMMER_VERSIONED_BASE_REPO.fullmatch(repo)
+        if match:
+            versioned.setdefault(match.group(1), repo)
+        elif _GLIMMER_BASE_REPO.fullmatch(repo):
+            unversioned.append(repo)
+    bases: dict[str, str] = {}
+    unassigned: list[str] = []
+    for version in versions:
+        if version in versioned:
+            bases[version] = versioned[version]
+        else:
+            unassigned.append(version)
+    if unassigned:
+        if len(unassigned) == 1 and len(unversioned) == 1:
+            bases[unassigned[0]] = unversioned[0]
+        else:
+            raise ValueError(
+                "cannot tell which Hugging Face repository belongs to "
+                "Muse Glimmer " + ", ".join(unassigned)
+            )
+    return bases
+
+
+_GLIMMER_RETIREMENT = re.compile(
+    r"Muse Glimmer (\d+\.\d+)\s+(?:is|was|has been|will be)\s+"
+    r"(?:deprecated|retired|discontinued)\b"
+    r"|Muse Glimmer (\d+\.\d+)[^.]{0,80}?\bno longer "
+    r"(?:available|offered|supported)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_glimmer_retired(text: str) -> set[str]:
+    """Versions the docs explicitly retire, deprecate, or discontinue.
+
+    Only an explicit statement counts. A version that merely disappears
+    from the table is not evidence of retirement; the refresh fails
+    instead (see ensure_records_preserved).
+    """
+    normalized = re.sub(r"\s+", " ", text)
+    retired: set[str] = set()
+    for match in _GLIMMER_RETIREMENT.finditer(normalized):
+        version = match.group(1) or match.group(2)
+        if version:
+            retired.add(version)
+    return retired
+
+
+def parse_glimmer_prompting(text: str) -> dict[str, dict]:
+    """Per-version reasoning_effort values and knowledge cutoff.
+
+    The prompting guide is organised by version: a line that names a
+    single version opens that version's section, and facts are only
+    attributed within their own section. A version gets effort values
+    only when its section documents a reasoning_effort value table (the
+    named levels with their reasoning strengths); a version whose
+    section controls reasoning through the chat template instead (the
+    reasoning_strength argument) gets none. The knowledge cutoff is
+    read from the "Knowledge cutoff: YYYY-MM-DD" line the guide shows
+    in the version's rendered system message.
+    """
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        named = set(_GLIMMER_VERSION_CELL.findall(line))
+        if len(named) == 1 and (
+            len(line) <= 90
+            or line.lstrip("# ").startswith("Muse Glimmer")
+            or "get the most out of" in line
+        ):
+            current = next(iter(named))
+            sections.setdefault(current, [])
+            continue
+        if current is not None:
+            sections[current].append(line)
+    out: dict[str, dict] = {}
+    for version, lines in sections.items():
+        entry: dict = {}
+        values: list[str] = []
+        if any("reasoning_effort" in line for line in lines):
+            for line in lines:
+                cells = [
+                    cell.strip() for cell in re.split(r"\t|\|", line) if cell.strip()
+                ]
+                if len(cells) < 2 or not cells[1].strip("`\"' ").isdigit():
+                    continue
+                head = re.sub(r"\s*\(default\)\s*$", "", cells[0])
+                head = head.strip("`\"' ").casefold()
+                if head in _GLIMMER_EFFORT_VALUES and head not in values:
+                    values.append(head)
+        if values:
+            entry["reasoning_effort_values"] = values
+        for line in lines:
+            match = re.search(r"Knowledge cutoff:\s*(\d{4}-\d{2}-\d{2})", line)
+            if match:
+                entry["knowledge_cutoff"] = match.group(1)
+                break
+        if entry:
+            out[version] = entry
+    return out
+
+
+def _glimmer_modalities(cell: str) -> list[str]:
+    """Map a version table Input/Output cell to catalog modalities."""
+    found: set[str] = set()
+    for token in re.split(r",|\band\b", cell.casefold()):
+        token = token.strip()
+        if not token:
+            continue
+        modality = _GLIMMER_MODALITIES.get(token)
+        if modality is None:
+            raise ValueError(f"Glimmer docs page names an unknown modality: {token}")
+        found.add(modality)
+    return [name for name in _GLIMMER_MODALITY_ORDER if name in found]
+
+
+def _glimmer_context(cell: str) -> int:
+    """The exact token count a Context window cell states, else 0.
+
+    Approximate cells ("128K tokens by default; longer contexts
+    supported") state no exact count and stay 0 here; the cited
+    context-window override fills those in.
+    """
+    match = re.search(r"([\d,]+)\s*tokens", cell) or re.search(r"([\d,]+)-token", cell)
+    if match is None:
+        return 0
+    return int(match.group(1).replace(",", ""))
+
+
+def glimmer_row(
+    version: str,
+    entry: dict[str, str],
+    repo: str,
+    prompting: dict,
+    retired: set[str],
+) -> dict:
+    """Build one Muse Glimmer catalog row from the parsed docs pages."""
+    inputs = _glimmer_modalities(entry["Input"])
+    params = re.search(r"(\d+(?:\.\d+)?)\s*B\b", entry["Parameters"])
+    if params is None:
+        raise ValueError(f"Glimmer docs page gives no parameter count for {version}")
+    effort_values = prompting.get("reasoning_effort_values") or []
+    row = {
+        "provider": "meta",
+        "model_id": repo.lower(),
+        "display_name": "Meta: " + repo.replace("-", " "),
+        "context_window": _glimmer_context(entry["Context window"]),
+        "max_output_tokens": 0,
+        "input_modalities": inputs,
+        "output_modalities": _glimmer_modalities(entry["Output"]),
+        "supports_function_calling": True,
+        "supports_json_mode": True,
+        "supports_streaming": True,
+        "supports_vision": "image" in inputs,
+        "supports_reasoning": True,
+        "supports_chat_completion": True,
+        "supports_responses_api": False,
+        "supports_reasoning_effort": bool(effort_values),
+        "supports_thinking_budget": False,
+        "supports_anthropic_api": False,
+        "supports_google_api": False,
+        "supports_fim": False,
+        "license_type": "open",
+        "tokenizer_name": "",
+        "knowledge_cutoff": prompting.get("knowledge_cutoff"),
+        "deprecated": version in retired or repo.lower() in DEPRECATED_MODEL_IDS,
+        "aliases": [],
+        "supports_realtime": False,
+        "supports_json_schema": True,
+        "extra": {
+            "source": GLIMMER_VERSION_SOURCES.get(version, OFFICIAL_GLIMMER_DOCS),
+            "license": "Apache 2.0",
+            "params": f"{params.group(1)}B",
+            "distribution": "open weights (Hugging Face) for local agents",
+            "note": "no Meta API token pricing; third-party hosted prices vary",
+        },
+    }
+    if effort_values:
+        row["reasoning_effort_values"] = effort_values
+    return row
+
+
+def build_glimmer_rows(
+    versions: dict[str, dict[str, str]],
+    repos: list[str],
+    retired: set[str],
+    prompting: dict[str, dict],
+) -> list[dict]:
+    """One catalog row per version in the docs page's version table."""
+    bases = glimmer_base_repos(versions, repos)
+    return [
+        glimmer_row(version, entry, bases[version], prompting.get(version, {}), retired)
+        for version, entry in versions.items()
+    ]
+
+
+_PRESERVED_FAMILIES = ("muse-glimmer", "muse-voice-transcribe", "muse-image")
+
+
+def ensure_records_preserved(models: list[dict], existing: list[dict]) -> None:
+    """Fail the refresh if a known roster-derived record would disappear.
+
+    Muse Glimmer, Muse Voice Transcribe, and Muse Image records are
+    derived from docs rosters rather than the Model API product table.
+    A model leaving a roster is not evidence of retirement: retirement
+    is recorded only when Meta states it, so until then the record
+    stays and a refresh that stops seeing it stops with an error
+    instead of writing a catalog without it.
+    """
+    new_ids = {model.get("model_id") for model in models}
+    missing = sorted(
+        model["model_id"]
+        for model in existing
+        if str(model.get("model_id", "")).startswith(_PRESERVED_FAMILIES)
+        and model["model_id"] not in new_ids
+    )
+    if missing:
+        raise ValueError(
+            "refresh would drop existing records: "
+            + ", ".join(missing)
+            + "; if Meta retired them, record the retirement explicitly "
+            "instead of letting the refresh drop them"
+        )
+
+
+def _explicitly_retired(text: str, subject: str) -> bool:
+    """Whether the text explicitly retires the model `subject` names.
+
+    `subject` is a regular expression for the model's documented ID or
+    name (matched against casefolded text). Only an explicit statement
+    counts, and the span between the name and the retirement word
+    cannot cross a sentence boundary or another version number, so one
+    version's retirement never marks a sibling. A model that merely
+    disappears from a page is not retired (see
+    ensure_records_preserved); DEPRECATED_MODEL_IDS remains the
+    backstop for notices in places these expressions do not cover.
+    """
+    normalized = re.sub(r"\s+", " ", text).casefold()
+    return bool(
+        re.search(
+            subject + r"[^.0-9]{0,60}?\b(?:deprecated|retired|discontinued)\b"
+            r"|"
+            + subject
+            + r"[^.0-9]{0,60}?\bno longer (?:available|offered|supported)\b",
+            normalized,
+        )
+    )
+
+
+def _family_retired(model_id: str, subjects: list[str], texts: list[str]) -> bool:
+    if model_id in DEPRECATED_MODEL_IDS:
+        return True
+    return any(
+        _explicitly_retired(text, subject) for text in texts for subject in subjects
+    )
+
+
+_VOICE_MODEL_ID = re.compile(r"muse-voice-transcribe-\d+(?:\.\d+)*")
+_VOICE_PRICE = re.compile(r"Audio processed\s*\$([0-9]+(?:\.[0-9]+)?)\s*per hour")
+
+
+def parse_voice_transcribe(text: str) -> list[dict]:
+    """The Muse Voice Transcribe models and rate on the pricing page.
+
+    The pricing page names the model (its rate-limits table lists
+    muse-voice-transcribe-1.0) and states the family's rate ("Audio
+    processed $0.18 per hour"). Returns one entry per model ID found,
+    with price_per_hour None when the page states no rate: the rate is
+    never filled in from a default.
+    """
+    normalized = re.sub(r"\s+", " ", text.replace("|", " "))
+    model_ids: list[str] = []
+    for match in _VOICE_MODEL_ID.finditer(normalized):
+        if match.group(0) not in model_ids:
+            model_ids.append(match.group(0))
+    price_match = _VOICE_PRICE.search(normalized)
+    price = float(price_match.group(1)) if price_match else None
+    return [{"model_id": model_id, "price_per_hour": price} for model_id in model_ids]
+
+
+def _voice_retired(model_id: str, *texts: str) -> bool:
+    version = model_id.removeprefix("muse-voice-transcribe-")
+    subjects = [
+        re.escape(model_id),
+        rf"muse voice transcribe {re.escape(version)}",
+        rf"muse voice transcribe {version.split('.')[0]}\b",
+    ]
+    return _family_retired(model_id, subjects, list(texts))
+
+
+def voice_transcribe_row(entry: dict, retired: bool, aliases: list[str]) -> dict:
+    """Build one Muse Voice Transcribe catalog row from the pricing page."""
+    model_id = entry["model_id"]
+    version = model_id.removeprefix("muse-voice-transcribe-")
+    extra: dict = {"source": OFFICIAL_PRICING}
+    if entry["price_per_hour"] is not None:
+        extra["price_per_hour"] = entry["price_per_hour"]
+    extra["unit"] = "hour"
+    extra["unit_detail"] = "minutes of audio processed"
+    extra["endpoints"] = [
+        {
+            "base_url": BASE_URL,
+            "protocol": "openai-compatible",
+            "auth": "bearer",
+            "source": OFFICIAL_MODELS,
+        }
+    ]
+    return {
+        "provider": "meta",
+        "model_id": model_id,
+        "display_name": f"Meta: Muse Voice Transcribe {version}",
+        "context_window": 0,
+        "max_output_tokens": 0,
+        "input_modalities": ["audio", "speech"],
+        "output_modalities": ["text"],
+        "supports_function_calling": False,
+        "supports_json_mode": False,
+        "supports_streaming": True,
+        "supports_vision": False,
+        "supports_reasoning": False,
+        "supports_chat_completion": False,
+        "supports_responses_api": False,
+        "supports_reasoning_effort": False,
+        "supports_thinking_budget": False,
+        "supports_anthropic_api": False,
+        "supports_google_api": False,
+        "supports_fim": False,
+        "license_type": "api",
+        "tokenizer_name": "",
+        "knowledge_cutoff": None,
+        "deprecated": retired,
+        "aliases": aliases,
+        "supports_realtime": False,
+        "extra": extra,
+    }
+
+
+_IMAGE_MODEL_ID = re.compile(r"muse-image-\d+(?:\.\d+)*")
+_IMAGE_PRICE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?)\s*per image")
+
+
+def parse_image_model_ids(*texts: str) -> list[str]:
+    """The Muse Image model IDs the official docs name, in order."""
+    model_ids: list[str] = []
+    for text in texts:
+        for match in _IMAGE_MODEL_ID.finditer(text):
+            if match.group(0) not in model_ids:
+                model_ids.append(match.group(0))
+    return model_ids
+
+
+def parse_image_prices(text: str) -> dict[str, float]:
+    """Per-model Muse Image prices from the pricing page's table.
+
+    The table pairs each model ID with its rate ("muse-image-2.0 ...
+    $0.01 per image"); the price nearest after each ID is that model's.
+    A model the table does not price stays absent: its price is never
+    filled in from a default.
+    """
+    normalized = re.sub(r"\s+", " ", text.replace("|", " "))
+    prices: dict[str, float] = {}
+    for match in _IMAGE_MODEL_ID.finditer(normalized):
+        price = _IMAGE_PRICE.search(normalized, match.end(), match.end() + 120)
+        if price:
+            prices.setdefault(match.group(0), float(price.group(1)))
+    return prices
+
+
+def _image_retired(model_id: str, *texts: str) -> bool:
+    major = model_id.removeprefix("muse-image-").split(".")[0]
+    subjects = [
+        re.escape(model_id),
+        rf"muse image {major}\.\d+",
+        rf"muse image {major}\b",
+    ]
+    return _family_retired(model_id, subjects, list(texts))
+
+
+def image_row(
+    model_id: str,
+    capability: dict | None,
+    price: float | None,
+    retired: bool,
+) -> dict:
+    """Build one Muse Image catalog row.
+
+    `capability` is the detailed profile parsed from the
+    image-generation page and is passed only for the model that page
+    documents; other versions get the family's documented basics
+    (generation and editing from text and image input), and the
+    reasoning and streaming flags that profile supports stay off.
+    """
+    image: dict = {
+        "generation": True,
+        "editing": True,
+        "accepts_text_prompt": True,
+        "accepts_image_input": True,
+    }
+    if capability is not None:
+        image.update(capability)
+    extra: dict = {"source": OFFICIAL_PRICING}
+    if price is not None:
+        extra["price_per_image"] = price
+    extra["unit"] = "image"
+    extra["endpoints"] = [
+        {
+            "base_url": BASE_URL,
+            "protocol": "openai-compatible",
+            "auth": "bearer",
+            "source": OFFICIAL_MODELS,
+        }
+    ]
+    return {
+        "provider": "meta",
+        "model_id": model_id,
+        "display_name": "Meta: Muse Image " + model_id.removeprefix("muse-image-"),
+        "context_window": 0,
+        "max_output_tokens": 0,
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["image"],
+        "supports_function_calling": False,
+        "supports_json_mode": False,
+        "supports_streaming": bool(
+            capability and capability.get("supports_streaming", False)
+        ),
+        "supports_vision": True,
+        "supports_reasoning": capability is not None,
+        "supports_chat_completion": False,
+        "supports_responses_api": False,
+        "supports_reasoning_effort": False,
+        "supports_thinking_budget": False,
+        "supports_anthropic_api": False,
+        "supports_google_api": False,
+        "supports_fim": False,
+        "license_type": "api",
+        "tokenizer_name": "",
+        "knowledge_cutoff": None,
+        "deprecated": retired,
+        "aliases": [],
+        "supports_realtime": False,
+        "image": image,
+        "extra": extra,
+    }
+
+
 def spark_row(
     *,
     model_id: str,
@@ -540,7 +1114,15 @@ def build() -> tuple[list[dict], dict]:
         models_status, models_text = _visit(page, OFFICIAL_MODELS)
         pricing_status, pricing_text = _visit(page, OFFICIAL_PRICING)
         image_status, image_text = _visit(page, OFFICIAL_IMAGE_GENERATION)
+        muse_image_status, muse_image_text = _visit(page, OFFICIAL_MUSE_IMAGE)
         _, glimmer_text = _visit(page, OFFICIAL_GLIMMER)
+        glimmer_docs_status, glimmer_docs_text = _visit(page, OFFICIAL_GLIMMER_DOCS)
+        glimmer_get_model_status, glimmer_get_model_text = _visit(
+            page, OFFICIAL_GLIMMER_GET_MODEL
+        )
+        glimmer_prompting_status, glimmer_prompting_text = _visit(
+            page, OFFICIAL_GLIMMER_PROMPTING
+        )
         product_status, product_text = _visit(page, OFFICIAL_PRODUCT)
         reasoning_status, reasoning_text = _visit(page, OFFICIAL_REASONING)
         tool_calling_status, tool_calling_text = _visit(page, OFFICIAL_TOOL_CALLING)
@@ -640,143 +1222,68 @@ def build() -> tuple[list[dict], dict]:
             row["extra"]["preview"] = True
         models.append(row)
 
-    # Muse Glimmer 30B: Apache 2.0 open weights for local agents (no API pricing).
-    glimmer = {
-        "provider": "meta",
-        "model_id": "muse-glimmer-30b",
-        "display_name": "Meta: Muse Glimmer 30B",
-        "context_window": 0,
-        "max_output_tokens": 0,
-        "input_modalities": ["text", "image"],
-        "output_modalities": ["text"],
-        "supports_function_calling": True,
-        "supports_json_mode": True,
-        "supports_streaming": True,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_chat_completion": True,
-        "supports_responses_api": False,
-        "supports_reasoning_effort": False,
-        "supports_thinking_budget": False,
-        "supports_anthropic_api": False,
-        "supports_google_api": False,
-        "supports_fim": False,
-        "license_type": "open",
-        "tokenizer_name": "",
-        "knowledge_cutoff": None,
-        "deprecated": False,
-        "aliases": [],
-        "supports_realtime": False,
-        "supports_json_schema": True,
-        "extra": {
-            "source": OFFICIAL_GLIMMER,
-            "license": "Apache 2.0",
-            "params": "30B",
-            "distribution": "open weights (Hugging Face) for local agents",
-            "note": "no Meta API token pricing; third-party hosted prices vary",
-        },
-    }
-    models.append(glimmer)
-
-    # Muse Voice Transcribe: billed per audio hour, not per token.
-    voice_per_hour = prices.get("voice_per_hour", 0.18)
-    models.append(
-        {
-            "provider": "meta",
-            "model_id": "muse-voice-transcribe",
-            "display_name": "Meta: Muse Voice Transcribe",
-            "context_window": 0,
-            "max_output_tokens": 0,
-            "input_modalities": ["audio", "speech"],
-            "output_modalities": ["text"],
-            "supports_function_calling": False,
-            "supports_json_mode": False,
-            "supports_streaming": True,
-            "supports_vision": False,
-            "supports_reasoning": False,
-            "supports_chat_completion": False,
-            "supports_responses_api": False,
-            "supports_reasoning_effort": False,
-            "supports_thinking_budget": False,
-            "supports_anthropic_api": False,
-            "supports_google_api": False,
-            "supports_fim": False,
-            "license_type": "api",
-            "tokenizer_name": "",
-            "knowledge_cutoff": None,
-            "deprecated": False,
-            "aliases": [],
-            "supports_realtime": False,
-            "extra": {
-                "source": OFFICIAL_PRICING,
-                "price_per_hour": voice_per_hour,
-                "unit": "hour",
-                "unit_detail": "minutes of audio processed",
-                "endpoints": [
-                    {
-                        "base_url": BASE_URL,
-                        "protocol": "openai-compatible",
-                        "auth": "bearer",
-                        "source": OFFICIAL_MODELS,
-                    }
-                ],
-            },
-        }
-    )
-
-    # Muse Image: billed per generated image, not per token.
-    image_per_image = prices.get("image_per_image", 0.01)
-    models.append(
-        {
-            "provider": "meta",
-            "model_id": "muse-image-1.0",
-            "display_name": "Meta: Muse Image 1.0",
-            "context_window": 0,
-            "max_output_tokens": 0,
-            "input_modalities": ["text", "image"],
-            "output_modalities": ["image"],
-            "supports_function_calling": False,
-            "supports_json_mode": False,
-            "supports_streaming": bool(
-                image_capability.get("supports_streaming", False)
+    # Muse Glimmer: Apache 2.0 open weights for local agents (no API
+    # pricing). The docs page's version table is the roster: one row
+    # per version, so a version Meta adds to the table is picked up
+    # by the next refresh.
+    if glimmer_docs_status != 200:
+        raise RuntimeError("official Meta Muse Glimmer docs page did not render")
+    if glimmer_get_model_status != 200:
+        raise RuntimeError("official Meta Muse Glimmer download page did not render")
+    try:
+        glimmer_versions = parse_glimmer_versions(glimmer_docs_text)
+        glimmer_rows = build_glimmer_rows(
+            glimmer_versions,
+            parse_glimmer_repos(glimmer_get_model_text),
+            parse_glimmer_retired(glimmer_docs_text),
+            (
+                parse_glimmer_prompting(glimmer_prompting_text)
+                if glimmer_prompting_status == 200
+                else {}
             ),
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "supports_chat_completion": False,
-            "supports_responses_api": False,
-            "supports_reasoning_effort": False,
-            "supports_thinking_budget": False,
-            "supports_anthropic_api": False,
-            "supports_google_api": False,
-            "supports_fim": False,
-            "license_type": "api",
-            "tokenizer_name": "",
-            "knowledge_cutoff": None,
-            "deprecated": False,
-            "aliases": [],
-            "supports_realtime": False,
-            "image": {
-                "generation": True,
-                "editing": True,
-                "accepts_text_prompt": True,
-                "accepts_image_input": True,
-                **image_capability,
-            },
-            "extra": {
-                "source": OFFICIAL_PRICING,
-                "price_per_image": image_per_image,
-                "unit": "image",
-                "endpoints": [
-                    {
-                        "base_url": BASE_URL,
-                        "protocol": "openai-compatible",
-                        "auth": "bearer",
-                        "source": OFFICIAL_MODELS,
-                    }
-                ],
-            },
-        }
-    )
+        )
+    except ValueError as exc:
+        raise RuntimeError(
+            "official Meta Muse Glimmer docs could not be parsed into records"
+        ) from exc
+    models.extend(glimmer_rows)
+
+    # Muse Voice Transcribe: billed per audio hour, not per token. The
+    # pricing page is the roster: it names the model and states the
+    # rate, and a rate it does not state stays unset, never defaulted.
+    # The unversioned ID the catalog used before the pricing page
+    # listed the model with its version stays as an alias on the first
+    # row so existing lookups keep resolving.
+    voice_entries = parse_voice_transcribe(pricing_text)
+    for index, entry in enumerate(voice_entries):
+        models.append(
+            voice_transcribe_row(
+                entry,
+                retired=_voice_retired(entry["model_id"], pricing_text, models_text),
+                aliases=["muse-voice-transcribe"] if index == 0 else [],
+            )
+        )
+
+    # Muse Image: billed per generated image, not per token. The image
+    # docs pages are the roster and the pricing page's table states
+    # each model's rate; a rate it does not state stays unset. The
+    # detailed capability profile parsed from the image-generation
+    # page belongs to the model that page documents (the first it
+    # names); other versions get the family's documented basics.
+    image_ids = parse_image_model_ids(image_text, muse_image_text)
+    image_prices = parse_image_prices(pricing_text)
+    capability_subject = next(iter(parse_image_model_ids(image_text)), None)
+    for model_id in image_ids:
+        models.append(
+            image_row(
+                model_id,
+                image_capability if model_id == capability_subject else None,
+                image_prices.get(model_id),
+                retired=_image_retired(
+                    model_id, pricing_text, image_text, muse_image_text
+                ),
+            )
+        )
 
     apply_context_window_overrides(models)
     for row in models:
@@ -786,17 +1293,27 @@ def build() -> tuple[list[dict], dict]:
             # The detail profile is master data in llmcapa._masters,
             # attached at load time; records carry only the flag.
             row.pop("tool_search", None)
+    if DATA.exists():
+        existing_models = json.loads(DATA.read_text(encoding="utf-8"))["models"]
+        try:
+            ensure_records_preserved(models, existing_models)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
     meta = {
         "home_status": home_status,
         "models_status": models_status,
         "pricing_status": pricing_status,
         "image_status": image_status,
         "image_capability": image_capability,
+        "muse_image_status": muse_image_status,
+        "voice_entries": len(voice_entries),
+        "image_entries": len(image_ids),
         "table_entries": len(table),
         "product_entries": len(product),
         "tool_calling_status": tool_calling_status,
         "tool_search_documented": tool_search_documented,
         "glimmer_text_len": len(glimmer_text),
+        "glimmer_versions": len(glimmer_versions),
         "home_has_spark_13": "Muse Spark 1.3" in home_text,
     }
     return models, meta
