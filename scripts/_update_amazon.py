@@ -1343,6 +1343,23 @@ def _parse_overview_matrix(markdown: str) -> tuple[dict[str, bool], dict[str, bo
     return apis, endpoints
 
 
+def _invoke_availability(model: dict) -> bool | None:
+    """Whether Invoke is offered: True, affirmatively False, or None.
+
+    The flag wins when present; otherwise the recorded matrix decides.
+    None means the catalog has no statement either way.
+    """
+    if model.get("supports_invoke") is not None:
+        return bool(model["supports_invoke"])
+    surfaces = model.get("api_surfaces") or {}
+    if surfaces:
+        return any(
+            isinstance(endpoint, dict) and endpoint.get("invoke")
+            for endpoint in surfaces.values()
+        )
+    return None
+
+
 def bedrock_invoke_format(model: dict) -> dict | None:
     """Native InvokeModel body format for a Bedrock model record.
 
@@ -1353,12 +1370,7 @@ def bedrock_invoke_format(model: dict) -> dict | None:
     been verified from official documentation, and for models whose
     recorded API surfaces do not affirmatively offer Invoke.
     """
-    surfaces = model.get("api_surfaces") or {}
-    invoke_offered = model.get("supports_invoke") or any(
-        isinstance(endpoint, dict) and endpoint.get("invoke")
-        for endpoint in surfaces.values()
-    )
-    if not invoke_offered:
+    if _invoke_availability(model) is not True:
         return None
     model_id = str(model.get("model_id", "")).lower()
     if model_id.startswith("anthropic."):
@@ -1391,19 +1403,30 @@ def bedrock_invoke_format(model: dict) -> dict | None:
             return {"format": "cohere_completion", "system": None, "tools": None}
         return None
     if model_id.startswith("deepseek."):
+        if "v3.2" in model_id or "v3-2" in model_id:
+            # V3.2's Invoke body is a messages array (its model card's
+            # Invoke example sends {"messages": [...], "max_tokens": ...}),
+            # unlike the R1 / V3.1 prompt-completion format.
+            return {"format": "deepseek_messages", "system": None, "tools": None}
         return {"format": "deepseek_prompt", "system": "prompt", "tools": False}
     return None
 
 
 def apply_bedrock_invoke_format(models: list[dict]) -> int:
-    """Set invoke_format on every record whose family format is verified."""
+    """Set invoke_format on every record whose family format is verified.
+
+    A previously recorded format is removed only when Invoke is
+    affirmatively not offered anymore; unknown availability keeps it.
+    """
     changed = 0
     for model in models:
         derived = bedrock_invoke_format(model)
-        if derived is None:
-            continue
-        if model.get("invoke_format") != derived:
-            model["invoke_format"] = derived
+        if derived is not None:
+            if model.get("invoke_format") != derived:
+                model["invoke_format"] = derived
+                changed += 1
+        elif "invoke_format" in model and _invoke_availability(model) is False:
+            del model["invoke_format"]
             changed += 1
     return changed
 

@@ -989,7 +989,12 @@ def test_bedrock_invoke_format_families():
         "system": None,
         "tools": None,
     }
-    assert fmt("deepseek.v3.2")["format"] == "deepseek_prompt"
+    assert fmt("deepseek.v3.2") == {
+        "format": "deepseek_messages",
+        "system": None,
+        "tools": None,
+    }
+    assert fmt("deepseek.r1-v1:0")["format"] == "deepseek_prompt"
     # Unverified families and non-Invoke shapes stay unknown.
     assert fmt("qwen.qwen3-32b-v1:0") is None
     assert fmt("amazon.nova-sonic-v1:0") is None
@@ -1040,6 +1045,31 @@ def test_amazon_catalog_api_surfaces_and_invoke_format():
         by_id["mistral.mistral-large-3-675b-instruct"]["invoke_format"]["format"]
         == "mistral_chat"
     )
+
+
+def test_apply_bedrock_invoke_format_clears_stale_format():
+    updater = _updater()
+    withdrawn = {
+        "model_id": "anthropic.claude-sonnet-4-6",
+        "supports_invoke": False,
+        "invoke_format": {
+            "format": "anthropic_messages",
+            "system": "field",
+            "tools": True,
+        },
+    }
+    unknown = {
+        "model_id": "anthropic.claude-sonnet-4-6",
+        "invoke_format": {
+            "format": "anthropic_messages",
+            "system": "field",
+            "tools": True,
+        },
+    }
+    updater.apply_bedrock_invoke_format([withdrawn, unknown])
+    assert "invoke_format" not in withdrawn
+    # Unknown availability keeps the recorded format.
+    assert "invoke_format" in unknown
 
 
 def test_amazon_catalog_surface_flags_match_matrix():
