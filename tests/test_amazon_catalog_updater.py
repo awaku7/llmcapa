@@ -633,3 +633,261 @@ def test_apply_bedrock_tool_search_covers_openai_responses_records():
     assert "tool_search" not in models[0]
     assert "supports_tool_search" not in models[1]
     assert "supports_tool_search" not in models[2]
+
+
+CLAUDE_CACHE_CARD = """# Claude Example
+
+## Capabilities and Features
+
+**Features supported using `bedrock-runtime` endpoint**
+
+| **Supported** | **Not Supported** |
+| --- | --- |
+| + ![supported](icon-yes.png) [Explicit Prompt Caching](prompt-caching.html#prompt-caching-explicit) — Yes<br />+ ![supported](icon-yes.png) [Response streaming](streaming.html) — Yes | + ![not-supported](icon-no.png) [Implicit Prompt Caching](prompt-caching.html#prompt-caching-implicit) — No |
+
+**Explicit Prompt Caching using `bedrock-runtime` endpoint**
+
+| **Explicit Prompt Caching supported** | **Min tokens per cache checkpoint** | **Max cache checkpoints per request** | **Supported TTL** | **Fields that accept prompt cache checkpoints** |
+| --- | --- | --- | --- | --- |
+| Yes | 1,024 | 4 | 5 minutes, 1 hour | system, messages, and tools |
+"""
+
+NOVA_CACHE_CARD = """# Nova Example
+
+## Capabilities and Features
+
+**Features supported using `bedrock-runtime` endpoint**
+
+| **Supported** | **Not Supported** |
+| --- | --- |
+| + ![supported](icon-yes.png) [Implicit Prompt Caching](prompt-caching.html#prompt-caching-implicit) — Yes<br />+ ![supported](icon-yes.png) [Explicit Prompt Caching](prompt-caching.html#prompt-caching-explicit) — Yes | + ![not-supported](icon-no.png) [Intelligent prompt routing](prompt-routing.html) — No |
+
+**Implicit and Explicit Prompt Caching using `bedrock-runtime` endpoint**
+
+| **Explicit Prompt Caching supported** | **Min tokens per cache checkpoint** | **Max cache checkpoints per request** | **Supported TTL** | **Fields that accept prompt cache checkpoints** |
+| --- | --- | --- | --- | --- |
+| Yes | 1K* | 4 | 5 minutes | system and messages |
+
+*\\* Amazon Nova models support a maximum of 20K tokens for prompt caching.*
+"""
+
+OPENAI_CACHE_CARD = """# GPT Example
+
+## Capabilities and Features
+
+| **Supported** | **Not Supported** |
+| --- | --- |
+| + ![supported](icon-yes.png) [Implicit Prompt Caching](#prompt-caching) — Yes (Responses, Chat Completions, InvokeModel, and Converse APIs)<br />+ ![supported](icon-yes.png) [Explicit Prompt Caching](#prompt-caching) — Yes (Responses and Chat Completions APIs) | + ![not-supported](icon-no.png) [Batch inference](batch.html) — No |
+"""
+
+PROMPT_CACHING_PAGE = """# Prompt caching
+
+| **Model name** | **Model ID** | **Release Type** | **Minimum number of tokens per cache checkpoint** | **Maximum number of cache checkpoints or writes per request** | **Supported TTL** | **Fields that accept prompt cache breakpoints** |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude Sonnet 4.6 | `anthropic.claude-sonnet-4-6` | GA | 1,024 | 4 | 5 minutes, 1 hour | system, messages, and tools |
+| GPT-6 Sol | `openai.gpt-6-sol` | GA | 1,024 | 4 | 30 minutes | See the model card |
+"""
+
+
+def test_parse_prompt_caching_from_claude_card_table():
+    updater = _updater()
+    cache = updater._parse_prompt_caching(CLAUDE_CACHE_CARD)
+    assert cache is not None
+    assert cache["explicit"] is True
+    assert cache["implicit"] is False
+    assert cache["min_tokens"] == 1024
+    assert cache["max_checkpoints"] == 4
+    assert cache["ttls"] == ["5m", "1h"]
+    assert cache["fields"] == ["system", "messages", "tools"]
+    runtime = cache["endpoints"]["bedrock-runtime"]
+    assert runtime["min_tokens"] == 1024
+    assert runtime["implicit"] is False
+    assert updater._prompt_cache_flag(cache) is True
+
+
+def test_parse_prompt_caching_nova_k_notation_and_fields():
+    updater = _updater()
+    cache = updater._parse_prompt_caching(NOVA_CACHE_CARD)
+    assert cache is not None
+    assert cache["explicit"] is True
+    assert cache["implicit"] is True
+    # Nova cards write the minimum as "1K*" with a footnote marker.
+    assert cache["min_tokens"] == 1000
+    assert cache["ttls"] == ["5m"]
+    assert cache["fields"] == ["system", "messages"]
+
+
+def test_parse_prompt_caching_openai_feature_api_scopes():
+    updater = _updater()
+    cache = updater._parse_prompt_caching(OPENAI_CACHE_CARD)
+    assert cache is not None
+    assert cache["explicit"] is True
+    assert cache["implicit"] is True
+    assert cache["explicit_apis"] == ["chat_completions", "responses"]
+    assert cache["implicit_apis"] == [
+        "chat_completions",
+        "responses",
+        "invoke",
+        "converse",
+    ]
+    assert "endpoints" not in cache
+
+
+def test_parse_prompt_caching_unstated_and_html_input():
+    updater = _updater()
+    # A card that never mentions prompt caching stays unknown.
+    assert updater._parse_prompt_caching("# Llama\n\nNo caching here.\n") is None
+    # An HTML error page is not a model card; never scrape values from it.
+    assert (
+        updater._parse_prompt_caching("<!DOCTYPE html>\n<html>Prompt Caching</html>")
+        is None
+    )
+
+
+def test_parse_prompt_caching_page_rows():
+    updater = _updater()
+    rows = updater._parse_prompt_caching_page(PROMPT_CACHING_PAGE)
+    assert rows["anthropic.claude-sonnet-4-6"] == {
+        "min_tokens": 1024,
+        "max_checkpoints": 4,
+        "ttls": ["5m", "1h"],
+    }
+    assert rows["openai.gpt-6-sol"]["ttls"] == ["30m"]
+
+
+def test_enrich_prompt_cache_from_page_fills_and_creates():
+    updater = _updater()
+    rows = updater._parse_prompt_caching_page(PROMPT_CACHING_PAGE)
+    models = [
+        {
+            "model_id": "openai.gpt-6-sol",
+            "aliases": [],
+            "prompt_cache": {"explicit": True, "implicit": True},
+        },
+        {"model_id": "anthropic.claude-sonnet-4-6", "aliases": []},
+        {"model_id": "meta.llama3-3-70b-instruct-v1:0", "aliases": []},
+    ]
+    changed = updater.enrich_prompt_cache_from_page(models, rows)
+    assert changed == 2
+    assert models[0]["prompt_cache"]["ttls"] == ["30m"]
+    assert models[0]["prompt_cache"]["min_tokens"] == 1024
+    # A guide-listed model with no card detail gains an explicit-only entry.
+    assert models[1]["prompt_cache"]["explicit"] is True
+    assert models[1]["supports_prompt_cache"] is True
+    # Unlisted models stay unknown.
+    assert "prompt_cache" not in models[2]
+
+
+def test_amazon_catalog_prompt_cache_records():
+    import json
+
+    updater = _updater()
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+
+    sonnet = by_id["anthropic.claude-sonnet-4-6"]["prompt_cache"]
+    assert sonnet["explicit"] is True
+    assert sonnet["implicit"] is False
+    assert sonnet["min_tokens"] == 1024
+    assert sonnet["max_checkpoints"] == 4
+    assert sonnet["ttls"] == ["5m", "1h"]
+    assert sonnet["endpoints"]["bedrock-runtime"]["min_tokens"] == 1024
+
+    gpt = by_id["openai.gpt-6-sol"]["prompt_cache"]
+    assert gpt["explicit"] is True
+    assert gpt["ttls"] == ["30m"]
+    assert gpt["min_tokens"] == 1024
+
+    nova = by_id["amazon.nova-pro-v1:0"]["prompt_cache"]
+    assert nova["implicit"] is True
+    assert nova["min_tokens"] == 1000
+
+    # The two Haiku 4.5 records describe the same model and must agree.
+    for model_id in (
+        "anthropic.claude-haiku-4-5",
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+    ):
+        assert by_id[model_id]["supports_prompt_cache"] is True
+        assert by_id[model_id]["prompt_cache"]["min_tokens"] == 4096
+
+    # Cards that say nothing about prompt caching stay unknown.
+    assert "prompt_cache" not in by_id["meta.llama3-1-405b-instruct-v1:0"]
+
+    for model in amazon["models"]:
+        if "prompt_cache" in model:
+            assert model.get("supports_prompt_cache") == updater._prompt_cache_flag(
+                model["prompt_cache"]
+            ), model["model_id"]
+
+
+COMBINED_ENDPOINT_CACHE_CARD = """# Claude Example
+
+## Capabilities and Features
+
+**Features supported using `bedrock-runtime` endpoint**
+
+| **Supported** | **Not Supported** |
+| --- | --- |
+| + ![supported](icon-yes.png) [Response streaming](streaming.html) — Yes | + ![not-supported](icon-no.png) [Implicit Prompt Caching](prompt-caching.html#prompt-caching-implicit) — No |
+
+***Prompt caching using `bedrock-runtime` and `bedrock-mantle` endpoints***
+
+| **Prompt caching supported** | **Min tokens per cache checkpoint** | **Max cache checkpoints per request** | **Supported TTL** | **Fields that accept prompt cache checkpoint** |
+| --- | --- | --- | --- | --- |
+| Yes | 512 | 4 | 5 minutes, 1 hour | system, messages, and tools |
+"""
+
+
+def test_parse_prompt_caching_combined_endpoint_heading():
+    updater = _updater()
+    cache = updater._parse_prompt_caching(COMBINED_ENDPOINT_CACHE_CARD)
+    assert cache is not None
+    # The table header drops the word "Explicit" and states a plain Yes;
+    # for these cards the table still describes explicit caching.
+    assert cache["explicit"] is True
+    assert cache["implicit"] is False
+    assert cache["min_tokens"] == 512
+    assert cache["ttls"] == ["5m", "1h"]
+    # One heading naming two endpoints applies the detail to both.
+    assert cache["endpoints"]["bedrock-runtime"]["explicit"] is True
+    assert cache["endpoints"]["bedrock-mantle"]["min_tokens"] == 512
+    assert updater._prompt_cache_flag(cache) is True
+
+
+def test_enrich_prompt_cache_sets_support_on_existing_detail():
+    updater = _updater()
+    rows = updater._parse_prompt_caching_page(PROMPT_CACHING_PAGE)
+    models = [
+        {
+            "model_id": "anthropic.claude-sonnet-4-6",
+            "aliases": [],
+            "prompt_cache": {"implicit": False},
+        }
+    ]
+    changed = updater.enrich_prompt_cache_from_page(models, rows)
+    assert changed == 1
+    cache = models[0]["prompt_cache"]
+    assert cache["explicit"] is True
+    assert cache["min_tokens"] == 1024
+    assert models[0]["supports_prompt_cache"] is True
+
+
+def test_amazon_catalog_prompt_cache_fable_records():
+    import json
+
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+    for model_id in (
+        "anthropic.claude-fable-5-1",
+        "anthropic.claude-fable-5-2",
+        "anthropic.claude-mythos-5-1",
+        "anthropic.claude-mythos-5-2",
+    ):
+        model = by_id[model_id]
+        assert model["supports_prompt_cache"] is True
+        assert model["prompt_cache"]["explicit"] is True
+        assert model["prompt_cache"]["min_tokens"] == 512

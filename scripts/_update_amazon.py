@@ -51,6 +51,9 @@ INSTALLED = (
 SOURCE_BEDROCK = "https://aws.amazon.com/bedrock/pricing/"
 SOURCE_NOVA = "https://aws.amazon.com/nova/pricing/"
 MODEL_CARDS_URL = "https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.md"
+PROMPT_CACHING_URL = (
+    "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.md"
+)
 COMPACTION_SOURCE = (
     "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-compaction.md"
 )
@@ -303,6 +306,310 @@ def _parse_endpoint_support(markdown: str) -> set[str]:
     return set()
 
 
+_CACHE_API_LABELS = (
+    ("chat completions", "chat_completions"),
+    ("responses", "responses"),
+    ("invokemodel", "invoke"),
+    ("invoke", "invoke"),
+    ("converse", "converse"),
+    ("messages", "messages"),
+)
+
+
+def _cache_ttl_values(cell: str) -> list[str]:
+    """Normalize a TTL cell such as '5 minutes, 1 hour' to ['5m', '1h']."""
+    values: list[str] = []
+    for amount, unit in re.findall(r"(\d+)\s*(minutes?|hours?)", cell, re.IGNORECASE):
+        values.append(f"{amount}h" if unit.lower().startswith("hour") else f"{amount}m")
+    return values
+
+
+def _cache_min_tokens(cell: str) -> int | None:
+    cleaned = _clean_markdown(cell).replace(",", "").strip()
+    scaled = re.match(r"(\d+)\s*K\b", cleaned, re.IGNORECASE)
+    if scaled:
+        return int(scaled.group(1)) * 1000
+    plain = re.match(r"(\d+)", cleaned)
+    return int(plain.group(1)) if plain else None
+
+
+def _cache_max_count(cell: str) -> int | None:
+    cleaned = _clean_markdown(cell).replace(",", "").strip()
+    match = re.match(r"(\d+)", cleaned)
+    return int(match.group(1)) if match else None
+
+
+def _cache_field_names(cell: str) -> list[str]:
+    cleaned = _clean_markdown(cell).lower()
+    return [
+        name
+        for name in ("system", "messages", "tools")
+        if re.search(rf"\b{name}\b", cleaned)
+    ]
+
+
+def _cache_api_names(segment: str) -> list[str]:
+    """API names from a trailing '(... APIs)' note in a feature entry."""
+    match = re.search(r"\(([^)]*)\bAPIs?\b\)", segment, re.IGNORECASE)
+    if not match:
+        return []
+    label = match.group(1).lower()
+    return [
+        api
+        for text, api in _CACHE_API_LABELS
+        if re.search(rf"\b{re.escape(text)}\b", label)
+    ]
+
+
+def _caching_feature(text: str, kind: str) -> tuple[bool | None, list[str]]:
+    """Tri-state support and API scope for one prompt-caching feature kind.
+
+    ``kind`` is "Explicit" or "Implicit". Scans the <br/>/| separated
+    segments of one card section for the feature entry and reads its
+    icon status; returns (None, []) when the section says nothing
+    affirmative or negative about it.
+    """
+    status: bool | None = None
+    apis: list[str] = []
+    for segment in re.split(r"<br\s*/?>|\|", text, flags=re.IGNORECASE):
+        if not re.search(rf"\b{kind} Prompt Caching\b", segment, re.IGNORECASE):
+            continue
+        value = _supported(segment)
+        if value is True:
+            status = True
+            for api in _cache_api_names(segment):
+                if api not in apis:
+                    apis.append(api)
+        elif value is False and status is not True:
+            status = False
+    return status, apis
+
+
+def _caching_sections(markdown: str) -> list[tuple[tuple[str, ...], str]]:
+    """Split a card at its 'using `bedrock-x` endpoint(s)' section headings.
+
+    A heading may name several endpoints at once ("using `bedrock-runtime`
+    and `bedrock-mantle` endpoints"); the section then applies to each.
+    Sections before the first heading carry an empty endpoint tuple.
+    """
+    matches = list(
+        re.finditer(
+            r"using\s+((?:`bedrock-[a-z-]+`)(?:\s*(?:,|and)\s*`bedrock-[a-z-]+`)*)"
+            r"\s+endpoints?",
+            markdown,
+            re.IGNORECASE,
+        )
+    )
+    if not matches:
+        return [((), markdown)]
+    sections: list[tuple[tuple[str, ...], str]] = [((), markdown[: matches[0].start()])]
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown)
+        heading = re.search(r"\n## ", markdown[match.end() : end])
+        if heading:
+            end = match.end() + heading.start()
+        endpoints = tuple(
+            name.lower() for name in re.findall(r"`(bedrock-[a-z-]+)`", match.group(1))
+        )
+        sections.append((endpoints, markdown[match.start() : end]))
+    return sections
+
+
+def _parse_prompt_caching(markdown: str) -> dict | None:
+    """Prompt caching detail from one model card, or None when unstated.
+
+    Cards state explicit-caching limits in a per-endpoint table and
+    explicit/implicit support in the per-endpoint feature lists. A card
+    that says nothing about prompt caching yields None (unknown), never
+    a fabricated negative.
+    """
+    if markdown.lstrip().lower().startswith(("<!doctype", "<html")):
+        return None
+    endpoints: dict[str, dict] = {}
+    loose: dict = {}
+    for section_endpoints, text in _caching_sections(markdown):
+        entry: dict = {}
+        for headers, rows in _markdown_tables(text):
+            normalized = [_clean_markdown(header).lower() for header in headers]
+            if not rows or not any(
+                "prompt caching supported" in header for header in normalized
+            ):
+                continue
+
+            def cell(name: str, _headers=normalized, _row=rows[0]) -> str:
+                index = next(
+                    (i for i, header in enumerate(_headers) if name in header), None
+                )
+                return _row[index] if index is not None and index < len(_row) else ""
+
+            value = _supported(cell("prompt caching supported"))
+            if value is None:
+                # Some cards state a plain Yes/No here instead of icon markup.
+                plain = _clean_markdown(cell("prompt caching supported")).lower()
+                if plain in {"yes", "no"}:
+                    value = plain == "yes"
+            if value is not None:
+                entry["explicit"] = value
+            minimum = _cache_min_tokens(cell("min"))
+            if minimum is not None:
+                entry["min_tokens"] = minimum
+            maximum = _cache_max_count(cell("max"))
+            if maximum is not None:
+                entry["max_checkpoints"] = maximum
+            ttls = _cache_ttl_values(cell("ttl"))
+            if ttls:
+                entry["ttls"] = ttls
+            fields = _cache_field_names(cell("fields"))
+            if fields:
+                entry["fields"] = fields
+        for kind, key in (("Explicit", "explicit"), ("Implicit", "implicit")):
+            status, apis = _caching_feature(text, kind)
+            if status is not None and key not in entry:
+                entry[key] = status
+            if apis:
+                entry.setdefault(f"{key}_apis", apis)
+        if not entry:
+            continue
+        if not section_endpoints:
+            for key, value in entry.items():
+                loose.setdefault(key, value)
+        else:
+            for endpoint in section_endpoints:
+                merged = endpoints.setdefault(endpoint, {})
+                for key, value in entry.items():
+                    merged.setdefault(key, value)
+    if not endpoints and not loose:
+        return None
+    sources = [
+        endpoints[key]
+        for key in ("bedrock-runtime", "bedrock-mantle")
+        if key in endpoints
+    ]
+    if loose:
+        sources.append(loose)
+    result: dict = {}
+    for key in ("explicit", "implicit"):
+        values = [source[key] for source in sources if key in source]
+        if any(value is True for value in values):
+            result[key] = True
+        elif values:
+            result[key] = False
+    for key in (
+        "min_tokens",
+        "max_checkpoints",
+        "ttls",
+        "fields",
+        "explicit_apis",
+        "implicit_apis",
+    ):
+        for source in sources:
+            if key in source:
+                result[key] = source[key]
+                break
+    if endpoints:
+        result["endpoints"] = endpoints
+    return result or None
+
+
+def _prompt_cache_flag(cache: dict) -> bool | None:
+    """Headline prompt-cache support from a parsed detail object."""
+    if cache.get("explicit") is True or cache.get("implicit") is True:
+        return True
+    if cache.get("explicit") is False and cache.get("implicit") is False:
+        return False
+    return None
+
+
+def _parse_prompt_caching_page(markdown: str) -> dict[str, dict]:
+    """Explicit-caching limits from the prompt caching guide's model table."""
+    rows_by_id: dict[str, dict] = {}
+    for headers, rows in _markdown_tables(markdown):
+        normalized = [_clean_markdown(header).lower() for header in headers]
+        if not any("model id" in header for header in normalized):
+            continue
+        if not any("ttl" in header for header in normalized):
+            continue
+
+        def column(name: str, _headers=normalized) -> int | None:
+            return next(
+                (i for i, header in enumerate(_headers) if name in header), None
+            )
+
+        id_index = column("model id")
+        min_index = column("min")
+        max_index = column("max")
+        ttl_index = column("ttl")
+        for row in rows:
+            if id_index is None or id_index >= len(row):
+                continue
+            entry: dict = {}
+            if min_index is not None and min_index < len(row):
+                minimum = _cache_min_tokens(row[min_index])
+                if minimum is not None:
+                    entry["min_tokens"] = minimum
+            if max_index is not None and max_index < len(row):
+                maximum = _cache_max_count(row[max_index])
+                if maximum is not None:
+                    entry["max_checkpoints"] = maximum
+            if ttl_index is not None and ttl_index < len(row):
+                ttls = _cache_ttl_values(row[ttl_index])
+                if ttls:
+                    entry["ttls"] = ttls
+            if not entry:
+                continue
+            for model_id in _model_ids(row[id_index]):
+                rows_by_id[model_id] = entry
+    return rows_by_id
+
+
+def enrich_prompt_cache_from_page(
+    models: list[dict], page_rows: dict[str, dict]
+) -> int:
+    """Fill prompt-cache limits the cards state only in the guide table.
+
+    Presence in the guide table is itself an affirmative statement that
+    the model supports explicit prompt caching, so a listed model with
+    no card-derived detail gains a minimal entry. Returns the number of
+    records changed.
+    """
+    if not page_rows:
+        return 0
+    changed = 0
+    for model in models:
+        candidates = [str(model.get("model_id", ""))]
+        candidates.extend(str(alias) for alias in model.get("aliases") or [])
+        row = next((page_rows[c] for c in candidates if c in page_rows), None)
+        if row is None:
+            for candidate in candidates:
+                stripped = re.sub(r"^(?:[a-z]{2}|global)\.", "", candidate)
+                if stripped in page_rows:
+                    row = page_rows[stripped]
+                    break
+        if row is None:
+            continue
+        cache = model.get("prompt_cache")
+        if cache is None:
+            model["prompt_cache"] = {"explicit": True, **row}
+            model["supports_prompt_cache"] = True
+            changed += 1
+            continue
+        filled = False
+        for key, value in row.items():
+            if cache.get(key) is None:
+                cache[key] = value
+                filled = True
+        if cache.get("explicit") is None:
+            cache["explicit"] = True
+            filled = True
+        flag = _prompt_cache_flag(cache)
+        if flag is not None and model.get("supports_prompt_cache") != flag:
+            model["supports_prompt_cache"] = flag
+            filled = True
+        if filled:
+            changed += 1
+    return changed
+
+
 def _token_count(markdown: str, label: str) -> int:
     match = re.search(
         rf"\*\*{re.escape(label)}:\*\*\s*([\d,.]+)\s*([KMB])?\s*(?:tokens?)?",
@@ -524,6 +831,12 @@ def parse_bedrock_model_card(markdown: str, source_url: str) -> dict | None:
     record["supports_anthropic_api"] = any(
         value for key, value in api_support.items() if key.endswith(":messages")
     )
+    prompt_cache = _parse_prompt_caching(markdown)
+    if prompt_cache is not None:
+        record["prompt_cache"] = prompt_cache
+        flag = _prompt_cache_flag(prompt_cache)
+        if flag is not None:
+            record["supports_prompt_cache"] = flag
     return record
 
 
@@ -554,6 +867,12 @@ def fetch_bedrock_models() -> list[dict]:
             "AWS Bedrock model cards skipped after fetch/parse errors: "
             f"{len(errors)}"
         )
+    try:
+        page_rows = _parse_prompt_caching_page(fetch_text(PROMPT_CACHING_URL))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Prompt caching guide unavailable, skipping enrichment: {exc}")
+        page_rows = {}
+    enrich_prompt_cache_from_page(models, page_rows)
     return sorted(models, key=lambda item: item["model_id"].lower())
 
 
@@ -1044,6 +1363,8 @@ def _merge_official_model(existing: dict, official: dict) -> dict:
         "supports_reasoning_effort",
         "supports_thinking_budget",
         "supports_anthropic_api",
+        "supports_prompt_cache",
+        "prompt_cache",
         "knowledge_cutoff",
         "deprecated",
         "license_type",

@@ -29,6 +29,7 @@ class Feature(str, Enum):
     LLMC_FEAT_REASONING_EFFORT = "reasoning_effort"
     LLMC_FEAT_REASONING_MODE = "reasoning_mode"
     LLMC_FEAT_TOOL_SEARCH = "tool_search"
+    LLMC_FEAT_PROMPT_CACHE = "prompt_cache"
     LLMC_FEAT_SERVER_COMPACTION = "server_compaction"
     LLMC_FEAT_THINKING_BUDGET = "thinking_budget"
     LLMC_FEAT_THINKING_LEVEL = "thinking_level"
@@ -248,6 +249,63 @@ class ToolSearchCapability:
         """Return tool search metadata in JSON-compatible form."""
         result = asdict(self)
         for key in ("execution", "api_surfaces", "variants"):
+            if result.get(key) is not None:
+                result[key] = list(result[key])
+        return result
+
+
+@dataclass(frozen=True)
+class PromptCacheCapability:
+    """Prompt caching support and limits for a model.
+
+    ``explicit`` records whether the caller can place cache checkpoints
+    itself; ``implicit`` whether the platform reuses prompt prefixes
+    automatically without any control in the request. ``None`` means
+    that point has not been verified. The remaining fields describe the
+    explicit form: the minimum prompt size per checkpoint
+    (``min_tokens``), how many checkpoints one request may write
+    (``max_checkpoints``), the supported ``ttls`` (for example ``"5m"``,
+    ``"1h"`` or ``"30m"``), and the request ``fields`` that accept a
+    checkpoint. ``explicit_apis`` / ``implicit_apis`` are set when
+    support is stated per API rather than per endpoint, and
+    ``endpoints`` carries the same detail per serving endpoint (for
+    example ``"bedrock-runtime"``) when the source states it per
+    endpoint. This object supplements the flat
+    :attr:`Capability.supports_prompt_cache` flag; it does not imply
+    support by itself.
+    """
+
+    explicit: bool | None = None
+    implicit: bool | None = None
+    min_tokens: int | None = None
+    max_checkpoints: int | None = None
+    ttls: tuple[str, ...] | None = None
+    fields: tuple[str, ...] | None = None
+    explicit_apis: tuple[str, ...] | None = None
+    implicit_apis: tuple[str, ...] | None = None
+    endpoints: dict[str, Any] | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PromptCacheCapability:
+        """Create prompt cache metadata from JSON data."""
+        values = dict(data)
+        known = {field for field in cls.__dataclass_fields__ if field != "extra"}  # type: ignore[attr-defined]
+        extra = dict(values.get("extra") or {})
+        for key in tuple(values):
+            if key != "extra" and key not in known:
+                extra[key] = values.pop(key)
+        values["extra"] = extra
+        for key in ("ttls", "fields", "explicit_apis", "implicit_apis"):
+            items = values.get(key)
+            if items is not None:
+                values[key] = tuple(items)
+        return cls(**values)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return prompt cache metadata in JSON-compatible form."""
+        result = asdict(self)
+        for key in ("ttls", "fields", "explicit_apis", "implicit_apis"):
             if result.get(key) is not None:
                 result[key] = list(result[key])
         return result
@@ -853,6 +911,9 @@ class Capability:
     # (the application calls it explicitly).
     supports_server_compaction: bool | None = None
     server_compaction_forms: list[str] | None = None
+    # Appended after all existing fields for positional compatibility.
+    supports_prompt_cache: bool | None = None
+    prompt_cache: PromptCacheCapability | None = None
 
     def supports(self, feature: Feature | str) -> bool | None:
         """Return True if the model supports the given feature.
@@ -861,6 +922,7 @@ class Capability:
         "function_calling", "json_schema", "streaming", "reasoning",
         "chat_completion", "responses_api", "interactions_api", "multimodal",
         "reasoning_effort", "reasoning_mode", "tool_search", "server_compaction",
+        "prompt_cache",
         "thinking_budget", "fim",
         or a modality such as "image", "audio", "video", "embedding",
         "rerank", or "decision".
@@ -926,6 +988,7 @@ class Capability:
             "reasoning_mode",
             "tool_search",
             "server_compaction",
+            "prompt_cache",
             "thinking_budget",
             "thinking_level",
             "fim",
@@ -1139,6 +1202,7 @@ class Capability:
                 "reasoning_mode",
                 "server_compaction",
                 "tool_search",
+                "prompt_cache",
                 "thinking_budget",
                 "fim",
                 "realtime",
@@ -1303,6 +1367,8 @@ class Capability:
             d.pop("reasoning_mode_values", None)
         if self.supports_tool_search is None:
             d.pop("supports_tool_search", None)
+        if self.supports_prompt_cache is None:
+            d.pop("supports_prompt_cache", None)
         if self.supports_interactions_api is None:
             d.pop("supports_interactions_api", None)
         if self.supports_server_compaction is None:
@@ -1335,6 +1401,10 @@ class Capability:
             d.pop("tool_search", None)
         else:
             d["tool_search"] = self.tool_search.to_dict()
+        if self.prompt_cache is None:
+            d.pop("prompt_cache", None)
+        else:
+            d["prompt_cache"] = self.prompt_cache.to_dict()
         if self.image is None:
             d.pop("image", None)
         else:
@@ -1406,6 +1476,12 @@ class Capability:
                         value
                         if isinstance(value, ToolSearchCapability)
                         else ToolSearchCapability.from_dict(value)
+                    )
+                elif key == "prompt_cache" and value is not None:
+                    kwargs[key] = (
+                        value
+                        if isinstance(value, PromptCacheCapability)
+                        else PromptCacheCapability.from_dict(value)
                     )
                 elif key == "image" and value is not None:
                     kwargs[key] = (
