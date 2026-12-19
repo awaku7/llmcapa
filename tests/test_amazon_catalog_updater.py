@@ -891,3 +891,204 @@ def test_amazon_catalog_prompt_cache_fable_records():
         assert model["supports_prompt_cache"] is True
         assert model["prompt_cache"]["explicit"] is True
         assert model["prompt_cache"]["min_tokens"] == 512
+
+
+OVERVIEW_CARD = """# Llama 3.1 405B Instruct
+
+## ![Meta logo](meta.png) Meta — Llama 3.1 405B Instruct
+
++ **Model lifecycle:** Active
++ **Context window:** 128,000 tokens
++ **Max output tokens:** 4,096
+
+| **Input Modalities** | **Output Modalities** | **APIs supported** | **Endpoints supported** |
+| --- | --- | --- | --- |
+| ![Not supported](icon-no.png) Audio | ![Not supported](icon-no.png) Embedding | ![not-supported](icon-no.png) Responses — No | ![supported](icon-yes.png) bedrock-runtime — Yes |
+| ![Not supported](icon-no.png) Embedding | ![Not supported](icon-no.png) Image | ![not-supported](icon-no.png) Chat Completions — No | ![not-supported](icon-no.png) bedrock-mantle — No |
+| ![Supported](icon-yes.png) Image | ![Supported](icon-yes.png) Text | ![not-supported](icon-no.png) Invoke — No |  |
+| ![Supported](icon-yes.png) Text |  | ![supported](icon-yes.png) Converse — Yes |  |
+
+## Call the model
+
+| **Endpoint** | **Model ID** | **In-Region endpoint URL** | **Geo inference ID** | **Global inference ID** |
+| --- | --- | --- | --- | --- |
+| bedrock-runtime | meta.llama3-1-405b-instruct-v1:0 | https://bedrock-runtime.{region}.amazonaws.com/model/meta.llama3-1-405b-instruct-v1:0/invoke | us.meta.llama3-1-405b-instruct-v1:0 | Not supported |
+"""
+
+
+def test_parse_api_surfaces_from_endpoint_tables():
+    updater = _updater()
+    model = updater.parse_bedrock_model_card(OPENAI_CARD, "https://aws.example/luna")
+    assert model is not None
+    assert model["api_surfaces"] == {
+        "bedrock-runtime": {
+            "messages": False,
+            "responses": True,
+            "chat_completions": True,
+            "converse": True,
+            "invoke": True,
+        },
+        "bedrock-mantle": {
+            "messages": False,
+            "responses": True,
+            "chat_completions": True,
+            "converse": False,
+            "invoke": False,
+        },
+    }
+    assert model["supports_invoke"] is True
+
+
+def test_parse_api_surfaces_from_overview_table():
+    updater = _updater()
+    model = updater.parse_bedrock_model_card(OVERVIEW_CARD, "https://aws.example/llama")
+    assert model is not None
+    # The overview states APIs without an endpoint split; the card
+    # supports exactly one endpoint, so the matrix is attributed to it.
+    assert model["api_surfaces"] == {
+        "bedrock-runtime": {
+            "responses": False,
+            "chat_completions": False,
+            "converse": True,
+            "invoke": False,
+        }
+    }
+    assert model["supports_invoke"] is False
+    # Converse-only per the card: no Invoke body format is recorded.
+    assert updater.bedrock_invoke_format(model) is None
+
+
+def test_bedrock_invoke_format_families():
+    updater = _updater()
+
+    def fmt(model_id, **extra):
+        model = {"model_id": model_id, "supports_invoke": True, **extra}
+        return updater.bedrock_invoke_format(model)
+
+    assert fmt("anthropic.claude-sonnet-4-6") == {
+        "format": "anthropic_messages",
+        "system": "field",
+        "tools": True,
+    }
+    assert fmt("amazon.nova-pro-v1:0")["format"] == "nova_messages"
+    assert fmt("amazon.titan-text-express-v1") == {
+        "format": "titan_text",
+        "system": "prompt",
+        "tools": False,
+    }
+    assert fmt("openai.gpt-6-sol")["format"] == "openai_chat_completions"
+    assert fmt("meta.llama3-3-70b-instruct-v1:0") == {
+        "format": "llama_prompt",
+        "system": "prompt",
+        "tools": False,
+    }
+    assert fmt("mistral.mistral-large-3-675b-instruct")["format"] == "mistral_chat"
+    assert fmt("mistral.mistral-small-2402-v1:0")["format"] == "mistral_completion"
+    assert fmt("cohere.command-r-v1:0") == {
+        "format": "cohere_chat",
+        "system": None,
+        "tools": None,
+    }
+    assert fmt("deepseek.v3.2")["format"] == "deepseek_prompt"
+    # Unverified families and non-Invoke shapes stay unknown.
+    assert fmt("qwen.qwen3-32b-v1:0") is None
+    assert fmt("amazon.nova-sonic-v1:0") is None
+    assert fmt("amazon.titan-embed-text-v2:0") is None
+    # Invoke not offered -> no format, whatever the family.
+    assert (
+        updater.bedrock_invoke_format(
+            {"model_id": "anthropic.claude-sonnet-4-6", "supports_invoke": False}
+        )
+        is None
+    )
+    assert (
+        updater.bedrock_invoke_format({"model_id": "anthropic.claude-sonnet-4-6"})
+        is None
+    )
+
+
+def test_amazon_catalog_api_surfaces_and_invoke_format():
+    import json
+
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+    assert sum(1 for m in amazon["models"] if "api_surfaces" in m) >= 78
+    assert sum(1 for m in amazon["models"] if "invoke_format" in m) >= 46
+    assert sum(1 for m in amazon["models"] if "supports_invoke" in m) >= 91
+
+    sonnet = by_id["anthropic.claude-sonnet-4-6"]
+    # The card's Messages column is the Messages API surface: No on both
+    # endpoints, while InvokeModel accepts the Messages body format.
+    assert sonnet["api_surfaces"]["bedrock-runtime"]["messages"] is False
+    assert sonnet["api_surfaces"]["bedrock-mantle"]["messages"] is False
+    assert sonnet["api_surfaces"]["bedrock-runtime"]["invoke"] is True
+    assert sonnet["invoke_format"] == {
+        "format": "anthropic_messages",
+        "system": "field",
+        "tools": True,
+    }
+    llama = by_id["meta.llama3-1-405b-instruct-v1:0"]
+    assert llama["api_surfaces"]["bedrock-runtime"]["invoke"] is False
+    assert "invoke_format" not in llama
+    assert by_id["openai.gpt-6-sol"]["invoke_format"]["format"] == (
+        "openai_chat_completions"
+    )
+    assert by_id["amazon.nova-pro-v1:0"]["invoke_format"]["format"] == "nova_messages"
+    assert (
+        by_id["mistral.mistral-large-3-675b-instruct"]["invoke_format"]["format"]
+        == "mistral_chat"
+    )
+
+
+def test_amazon_catalog_surface_flags_match_matrix():
+    import json
+
+    amazon = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "amazon.json").read_text(encoding="utf-8")
+    )
+    for model in amazon["models"]:
+        surfaces = model.get("api_surfaces")
+        if not surfaces:
+            continue
+
+        def offered(matrix, *apis):
+            return any(
+                endpoint.get(api) for endpoint in matrix.values() for api in apis
+            )
+
+        expected = {
+            "supports_anthropic_api": offered(surfaces, "messages"),
+            "supports_responses_api": offered(surfaces, "responses"),
+            "supports_chat_completion": offered(
+                surfaces, "messages", "chat_completions", "converse"
+            ),
+            "supports_invoke": offered(surfaces, "invoke"),
+        }
+        for flag, want in expected.items():
+            if model.get(flag) is not None:
+                assert model[flag] == want, (model["model_id"], flag)
+    by_id = {model["model_id"]: model for model in amazon["models"]}
+    # Corrected 2026-12: both cards say the Messages API surface is No on
+    # every endpoint; the flags had kept an older card's Yes.
+    assert by_id["anthropic.claude-sonnet-4-6"]["supports_anthropic_api"] is False
+    assert by_id["anthropic.claude-opus-4-6-v1"]["supports_anthropic_api"] is False
+
+
+def test_merge_official_model_matrix_backed_flags_refresh():
+    updater = _updater()
+    existing = {"model_id": "x", "supports_anthropic_api": True}
+    # With a parsed API matrix, a documented No replaces a stale Yes.
+    official = {
+        "model_id": "x",
+        "supports_anthropic_api": False,
+        "api_surfaces": {"bedrock-runtime": {"messages": False}},
+    }
+    merged = updater._merge_official_model(existing, official)
+    assert merged["supports_anthropic_api"] is False
+    # Without the matrix, the conservative keep still applies.
+    merged = updater._merge_official_model(
+        existing, {"model_id": "x", "supports_anthropic_api": False}
+    )
+    assert merged["supports_anthropic_api"] is True

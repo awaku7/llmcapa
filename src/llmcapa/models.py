@@ -312,6 +312,45 @@ class PromptCacheCapability:
 
 
 @dataclass(frozen=True)
+class InvokeFormatCapability:
+    """The native request/response body format of a model's Invoke API.
+
+    Multi-surface providers expose one model through several APIs whose
+    bodies differ. ``format`` names the body format the Invoke-style API
+    expects (for example ``"anthropic_messages"``, ``"nova_messages"``
+    or ``"llama_prompt"``). ``system`` says how a system prompt is
+    passed: ``"field"`` for a dedicated top-level field, ``"role"`` for
+    a system-role message, ``"prompt"`` when it can only be embedded in
+    the prompt text, or ``None`` when unverified. ``tools`` records
+    whether the format has a dedicated tools field; ``None`` means
+    unverified. This describes the Invoke body only; it says nothing
+    about which API surfaces a model offers (see
+    :attr:`Capability.api_surfaces`).
+    """
+
+    format: str | None = None
+    system: str | None = None
+    tools: bool | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> InvokeFormatCapability:
+        """Create invoke format metadata from JSON data."""
+        values = dict(data)
+        known = {field for field in cls.__dataclass_fields__ if field != "extra"}  # type: ignore[attr-defined]
+        extra = dict(values.get("extra") or {})
+        for key in tuple(values):
+            if key != "extra" and key not in known:
+                extra[key] = values.pop(key)
+        values["extra"] = extra
+        return cls(**values)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return invoke format metadata in JSON-compatible form."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class ComputerUseCapability:
     """Normalized Computer Use / CUA capability information."""
 
@@ -914,6 +953,14 @@ class Capability:
     # Appended after all existing fields for positional compatibility.
     supports_prompt_cache: bool | None = None
     prompt_cache: PromptCacheCapability | None = None
+    # Appended after all existing fields for positional compatibility.
+    # Per-endpoint API availability, keyed by endpoint name (for
+    # example "bedrock-runtime"), each value mapping an API name
+    # ("invoke", "converse", "messages", "responses",
+    # "chat_completions") to whether that endpoint offers it.
+    supports_invoke: bool | None = None
+    api_surfaces: dict[str, Any] | None = None
+    invoke_format: InvokeFormatCapability | None = None
 
     def supports(self, feature: Feature | str) -> bool | None:
         """Return True if the model supports the given feature.
@@ -1369,6 +1416,10 @@ class Capability:
             d.pop("supports_tool_search", None)
         if self.supports_prompt_cache is None:
             d.pop("supports_prompt_cache", None)
+        if self.supports_invoke is None:
+            d.pop("supports_invoke", None)
+        if self.api_surfaces is None:
+            d.pop("api_surfaces", None)
         if self.supports_interactions_api is None:
             d.pop("supports_interactions_api", None)
         if self.supports_server_compaction is None:
@@ -1405,6 +1456,10 @@ class Capability:
             d.pop("prompt_cache", None)
         else:
             d["prompt_cache"] = self.prompt_cache.to_dict()
+        if self.invoke_format is None:
+            d.pop("invoke_format", None)
+        else:
+            d["invoke_format"] = self.invoke_format.to_dict()
         if self.image is None:
             d.pop("image", None)
         else:
@@ -1482,6 +1537,12 @@ class Capability:
                         value
                         if isinstance(value, PromptCacheCapability)
                         else PromptCacheCapability.from_dict(value)
+                    )
+                elif key == "invoke_format" and value is not None:
+                    kwargs[key] = (
+                        value
+                        if isinstance(value, InvokeFormatCapability)
+                        else InvokeFormatCapability.from_dict(value)
                     )
                 elif key == "image" and value is not None:
                     kwargs[key] = (
