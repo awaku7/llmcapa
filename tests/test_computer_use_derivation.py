@@ -88,6 +88,56 @@ def test_parse_anthropic_lists_from_page_structure():
     )
 
 
+def test_parse_anthropic_lists_from_current_api_availability_tables():
+    page = """
+## Availability
+
+#### Claude API
+
+| API | Status | Models |
+| ----- | ----- | ----- |
+| [Messages API](https://example.com) | Available | [Claude Fable 5.2](https://example.com), [Claude Opus 5.5](https://example.com), [Claude Opus 4.8](https://example.com) |
+| [Messages API](https://example.com) | Beta | [Claude Opus 4.7](https://example.com), [Claude Opus 4.6](https://example.com), [Claude Sonnet 4.6](https://example.com), [Claude Opus 4.5](https://example.com), [Claude Haiku 4.5](https://example.com) |
+
+### Required beta headers
+
+| Header | Models |
+| ----- | ----- |
+| `computer-use-2025-11-24` | Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 4.6, Claude Opus 4.5 |
+| `computer-use-2025-01-24` | Claude Haiku 4.5 |
+
+## Earlier tool versions
+
+| Tool version | Beta header | Use with | Parameters |
+| ----- | ----- | ----- | ----- |
+| `computer_20251124` | `computer-use-2025-11-24` | Claude Fable 5, Claude Opus 5, Claude Sonnet 5, Claude Opus 4.8, Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 4.6, and Claude Opus 4.5 | [API reference](https://example.com) |
+| `computer_20250124` | `computer-use-2025-01-24` | Claude Sonnet 4.5, Claude Haiku 4.5, Claude Opus 4.1, Claude Sonnet 4, and Claude Opus 4 | [API reference](https://example.com) |
+
+Claude Opus 4.1, Claude Sonnet 4, and Claude Opus 4 are retired on [Anthropic-operated platforms](https://example.com).
+"""
+
+    derived = metadata.parse_anthropic_computer_use_models(page)
+
+    assert derived["toolset"] == frozenset(
+        {"claude-fable-5-2", "claude-opus-5-5", "claude-opus-4-8"}
+    )
+    assert derived["20251124"] == frozenset(
+        {
+            "claude-fable-5",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-4-5",
+        }
+    )
+    assert derived["20250124_current"] == frozenset(
+        {"claude-sonnet-4-5", "claude-haiku-4-5"}
+    )
+
+
 def test_parse_anthropic_fails_closed():
     with pytest.raises(ValueError):
         metadata.parse_anthropic_computer_use_models("no tables here")

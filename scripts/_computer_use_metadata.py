@@ -110,7 +110,7 @@ def _display_model_id(display_name: str) -> str:
 def _parse_display_name_list(cell: str) -> list[str]:
     names = []
     for part in re.split(r",|\band\b", cell):
-        part = re.sub(r"\[[^\]]*\]\([^)]*\)", "", part).strip()
+        part = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", part).strip()
         if part:
             names.append(part if part.startswith("Claude") else "Claude " + part)
     return names
@@ -128,12 +128,44 @@ def parse_anthropic_computer_use_models(markdown: str) -> dict[str, frozenset]:
     availability = re.search(
         r"\| Available \| Claude API,.*?\|([^|]+)\|", markdown, re.DOTALL
     )
-    if not availability:
-        raise ValueError("computer use page lacks the Claude API availability row")
-    toolset = frozenset(
-        _display_model_id(name)
-        for name in re.findall(r"\[Claude ([^\]]+)\]\(", availability.group(1))
-    )
+    if availability:
+        toolset = frozenset(
+            _display_model_id(name)
+            for name in re.findall(r"\[Claude ([^\]]+)\]\(", availability.group(1))
+        )
+    else:
+        # Current docs publish API-specific Available/Beta rows instead of a
+        # single feature row. Only the Claude API's Messages API Available row
+        # describes the current toolset; Beta entries use earlier versions.
+        section = re.search(
+            r"^## Availability\b(.*?)(?=^### Required beta headers\b|\Z)",
+            markdown,
+            re.MULTILINE | re.DOTALL,
+        )
+        api_section = (
+            re.search(
+                r"^#### Claude API\b(.*?)(?=^#### |^### |\Z)",
+                section.group(1),
+                re.MULTILINE | re.DOTALL,
+            )
+            if section is not None
+            else None
+        )
+        available_row = (
+            re.search(
+                r"^\|\s*\[?Messages API[^|]*\|\s*Available\s*\|\s*(.*?)\s*\|$",
+                api_section.group(1),
+                re.MULTILINE,
+            )
+            if api_section is not None
+            else None
+        )
+        if available_row is None:
+            raise ValueError("computer use page lacks the Claude API availability row")
+        toolset = frozenset(
+            _display_model_id(name)
+            for name in _parse_display_name_list(available_row.group(1))
+        )
     versions: dict[str, frozenset] = {}
     for version in ("20251124", "20250124"):
         row = re.search(rf"\| `computer_{version}` \|[^|]*\|([^|]+)\|", markdown)

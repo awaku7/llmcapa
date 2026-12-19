@@ -227,13 +227,20 @@ def parse_product_page(text: str) -> dict[str, dict]:
         else:
             raise ValueError(f"product page lists {current} twice")
 
-    for line in lines[start + 1 :]:
-        if re.fullmatch(r"muse-[a-z0-9.\-]+", line):
-            flush()
-            current = line
-            buffer = []
-        elif current is not None:
-            buffer.append(line)
+    # Playwright exposes table cells as tab-separated text. Keep the parser
+    # compatible with the earlier one-cell-per-line representation, but split
+    # rendered rows so the model roster and prices remain visible to it.
+    for raw_line in lines[start + 1 :]:
+        for cell in raw_line.split("\t"):
+            line = cell.strip()
+            if not line:
+                continue
+            if re.fullmatch(r"muse-[a-z0-9.\-]+", line):
+                flush()
+                current = line
+                buffer = []
+            elif current is not None:
+                buffer.append(line)
     flush()
     if not entries:
         raise ValueError("product page lists no models")

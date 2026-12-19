@@ -56,6 +56,41 @@ def test_parse_effort_support_derives_values_per_model():
     }
 
 
+def test_parse_effort_support_handles_current_api_tables_and_prose():
+    page = """
+| Level | Description | Typical use case |
+| ----- | ----- | ----- |
+| `max` | Available on most models. | Deepest reasoning |
+| `xhigh` | Available on most models. | Long-running tasks |
+| `high` | Default. | Complex reasoning |
+| `medium` | Balanced. | Agentic tasks |
+| `low` | Efficient. | Simpler tasks |
+
+## Availability
+
+#### Claude API
+
+| API | Status | Models |
+| ----- | ----- | ----- |
+| [Messages API](https://example.com) | Available | [Claude Fable 5.2](https://example.com), Claude Mythos Preview, [Claude Opus 4.8](https://example.com), [Claude Opus 4.7](https://example.com), [Claude Opus 4.6](https://example.com), [Claude Sonnet 4.6](https://example.com) |
+
+#### Amazon Bedrock
+
+| API | Status | Models |
+
+Claude 4.7 and later models support both levels. The only other models that support `max` are Claude Mythos Preview, Claude Opus 4.6, and Claude Sonnet 4.6. They don’t support `xhigh`.
+"""
+
+    support = _update_anthropic.parse_effort_support(page)
+
+    assert support["claude-fable-5-2"] == ALL_LEVELS
+    assert support["claude-opus-4-8"] == ALL_LEVELS
+    assert support["claude-opus-4-7"] == ALL_LEVELS
+    assert support["claude-opus-4-6"] == ["low", "medium", "high", "max"]
+    assert support["claude-sonnet-4-6"] == ["low", "medium", "high", "max"]
+    assert support["claude-mythos-preview"] == ["low", "medium", "high", "max"]
+
+
 def test_parse_effort_support_fails_closed_without_levels_table():
     with pytest.raises(ValueError):
         _update_anthropic.parse_effort_support("## Availability\n")

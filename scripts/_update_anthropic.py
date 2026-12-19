@@ -120,11 +120,14 @@ def parse_effort_support(markdown: str) -> dict[str, list[str]]:
             raise ValueError(f"effort level row not found: {level}")
         available = re.search(r"Available on (.+)$", match.group(1).strip())
         if available is None:
-            if level in ("xhigh", "max"):
-                raise ValueError(f"effort level row lists no models: {level}")
             level_names[level] = []
             continue
-        level_names[level] = _effort_names(available.group(1).strip().removesuffix("."))
+        names = _effort_names(available.group(1).strip().removesuffix("."))
+        # New docs say “most models” in this table and enumerate the exact
+        # eligibility separately below; do not treat that prose as a model.
+        level_names[level] = (
+            names if names and all(name.startswith("Claude ") for name in names) else []
+        )
 
     availability = re.search(
         r"^## Availability\b(.*?)(?=^## |\Z)", markdown, re.MULTILINE | re.DOTALL
@@ -136,11 +139,55 @@ def parse_effort_support(markdown: str) -> dict[str, list[str]]:
         availability.group(1),
         re.MULTILINE,
     )
-    if row is None:
-        raise ValueError("effort Messages API availability row not found")
-    supported = _effort_names(row.group(1))
+    if row is not None:
+        supported = _effort_names(row.group(1))
+    else:
+        # The current page uses API-specific model tables and states the
+        # xhigh/max support rule in prose rather than in the old tables.
+        api_section = re.search(
+            r"^#### Claude API\b(.*?)(?=^#### |^### |\Z)",
+            availability.group(1),
+            re.MULTILINE | re.DOTALL,
+        )
+        api_row = (
+            re.search(
+                r"^\|\s*\[?Messages API[^|]*\|\s*Available\s*\|\s*(.*?)\s*\|$",
+                api_section.group(1),
+                re.MULTILINE,
+            )
+            if api_section is not None
+            else None
+        )
+        if api_row is None:
+            raise ValueError("effort Messages API availability row not found")
+        supported = _effort_names(api_row.group(1))
     if not supported:
         raise ValueError("effort availability lists no models")
+
+    if not level_names["xhigh"] or not level_names["max"]:
+        prose = re.search(
+            r"Claude 4\.7 and later models support both levels\.\s*"
+            r"The only other models that support `max` are (.+?)\."
+            r"\s*They don.t support `xhigh`\.",
+            markdown,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if prose is not None:
+            versioned_xhigh = []
+            for name in supported:
+                model_id = _model_id(name)
+                version = re.search(r"-(\d+)(?:-(\d+))?$", model_id)
+                if version is None:
+                    continue
+                major = int(version.group(1))
+                minor = int(version.group(2) or 0)
+                if major > 4 or (major == 4 and minor >= 7):
+                    versioned_xhigh.append(name)
+            max_only = _effort_names(prose.group(1))
+            level_names["xhigh"] = versioned_xhigh
+            level_names["max"] = list(dict.fromkeys(versioned_xhigh + max_only))
+    if not level_names["xhigh"] or not level_names["max"]:
+        raise ValueError("effort page does not enumerate xhigh/max model support")
 
     support: dict[str, list[str]] = {}
     for name in supported:

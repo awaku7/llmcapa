@@ -204,6 +204,25 @@ def test_meta_product_page_roster_and_pricing_are_derived() -> None:
     assert ember["long_context"]["output"] == 1.50
 
 
+def test_meta_product_page_parser_splits_playwright_tab_cells() -> None:
+    text = (
+        "Models and pricing\n"
+        "Model\tContext window\tInput (Mtok)\tCached input (Mtok)\tOutput (Mtok)\n"
+        "muse-wonder-1.0\n"
+        "Available in Model API and Muse Code.\n"
+        "\t1M\t$4.00\t$0.20\t$20.00\n"
+        "muse-spark-1.3\n"
+        "Not used to improve our products.\n"
+        "\t1M\t$1.25\t$0.15\t$4.25\n"
+    )
+
+    entries = _update_meta.parse_product_page(text)
+
+    assert set(entries) == {"muse-wonder-1.0", "muse-spark-1.3"}
+    assert entries["muse-wonder-1.0"]["input"] == 4.0
+    assert entries["muse-spark-1.3"]["output"] == 4.25
+
+
 def test_meta_product_page_parser_fails_closed() -> None:
     import pytest
 
@@ -264,7 +283,8 @@ def test_meta_catalog_carries_the_product_page_roster() -> None:
         == 0.30
     )
     assert by_id["muse-spark-1.1"]["pricing"]["input_per_1m"] == 1.25
-    assert by_id["muse-spark-1.3-contributor"]["pricing"]["input_per_1m"] == 0.10
+    assert "muse-spark-1.2-contributor" not in by_id
+    assert "muse-spark-1.3-contributor" not in by_id
 
 
 TOOL_CALLING_PAGE = """

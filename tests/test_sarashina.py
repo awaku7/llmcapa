@@ -51,9 +51,9 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert mini.supports_function_calling is True
     assert mini.supports_json_schema is True
     assert mini.extra["endpoints"][0]["path"] == "/chat/completions"
-    assert mini.extra["requests_per_minute"] == 60
+    assert mini.extra["requests_per_minute"] == 120
     guard = llmcapa.get("sarashina3-guard", provider="sarashina")
-    assert guard.extra["requests_per_minute"] == 6
+    assert guard.extra["requests_per_minute"] == 120
     assert guard.extra["moderation_categories"] == [f"T{i}" for i in range(1, 13)]
 
     thinking = llmcapa.get("sarashina3.2-mini-thinking", provider="sarashina")
@@ -64,7 +64,7 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert thinking.supports_reasoning_effort is True
     assert thinking.supports_function_calling is True
     assert thinking.extra["reasoning_effort_values"] == ["low", "medium", "high"]
-    assert thinking.extra["requests_per_minute"] == 30
+    assert thinking.extra["requests_per_minute"] == 60
 
     vision_thinking = llmcapa.get("sarashina3.2v-nano-thinking", provider="sarashina")
     assert vision_thinking.context_window == 32_000
@@ -73,7 +73,7 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert vision_thinking.supports_vision is True
     assert vision_thinking.supports_reasoning is True
     assert vision_thinking.supports_reasoning_effort is True
-    assert vision_thinking.extra["requests_per_minute"] == 30
+    assert vision_thinking.extra["requests_per_minute"] == 60
 
     embedding = llmcapa.get("sarashina3-embedding", provider="sarashina")
     assert embedding.embedding.dimensions == 1_536
@@ -92,13 +92,13 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert translate.supports_streaming is False
     assert translate.extra["input_limit"] == 5_000
     assert translate.extra["source_language_values"] == ["ja", "en"]
-    assert translate.extra["requests_per_minute"] == 30
+    assert translate.extra["requests_per_minute"] == 60
 
     tts = llmcapa.get("sarashina3.2-tts", provider="sarashina")
     assert tts.display_name == "Sarashina3.2 TTS"
     assert tts.output_modalities == ["audio"]
     assert tts.extra["endpoints"][0]["path"] == "/audio/speech"
-    assert tts.extra["requests_per_minute"] == 6
+    assert tts.extra["requests_per_minute"] == 30
     assert tts.extra["input_limit"] == 700
     assert tts.extra["voice_values"] == ["ja_f_1", "ja_f_2", "ja_m_1"]
     assert tts.extra["response_format_values"] == [
@@ -113,7 +113,7 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert asr.display_name == "Sarashina3.2 ASR"
     assert asr.input_modalities == ["audio"]
     assert asr.extra["endpoints"][0]["path"] == "/audio/transcriptions"
-    assert asr.extra["requests_per_minute"] == 30
+    assert asr.extra["requests_per_minute"] == 60
     assert asr.extra["max_duration_seconds"] == 60.0
     assert asr.extra["response_format_values"] == ["json", "text", "verbose_json"]
 

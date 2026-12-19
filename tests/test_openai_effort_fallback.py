@@ -91,8 +91,8 @@ def test_openai_catalog_has_no_o_series_records_left():
 
 def test_catalog_deprecations_match_announced_meta_spark_retirements():
     expected = {
-        ("meta", "muse-spark-1.2-contributor"),
-        ("meta", "muse-spark-1.3-contributor"),
+        "muse-spark-1.2-contributor",
+        "muse-spark-1.3-contributor",
     }
     actual = set()
     data_dir = ROOT / "src" / "llmcapa" / "data"
@@ -101,7 +101,12 @@ def test_catalog_deprecations_match_announced_meta_spark_retirements():
         for model in catalog.get("models", []):
             if model.get("deprecated") is True:
                 actual.add((path.stem, model.get("model_id")))
-    assert actual == expected
+    assert not actual
+
+    retired = json.loads(
+        (ROOT / "scripts" / "retired_models.json").read_text(encoding="utf-8")
+    )
+    assert expected <= set(retired["meta"])
 
 
 def test_gateway_catalogs_do_not_carry_retired_models():
