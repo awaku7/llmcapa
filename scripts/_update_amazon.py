@@ -831,6 +831,33 @@ def parse_bedrock_model_card(markdown: str, source_url: str) -> dict | None:
     record["supports_anthropic_api"] = any(
         value for key, value in api_support.items() if key.endswith(":messages")
     )
+    invoke_values = [v for k, v in api_support.items() if k.endswith(":invoke")]
+    if invoke_values:
+        record["supports_invoke"] = any(invoke_values)
+    surfaces: dict[str, dict[str, bool]] = {}
+    for key, value in api_support.items():
+        endpoint, _, api = key.partition(":")
+        if endpoint not in ("bedrock-runtime", "bedrock-mantle"):
+            continue
+        surfaces.setdefault(endpoint, {})[api.replace(" ", "_")] = value
+    if not surfaces:
+        # Overview-only cards state their APIs without an endpoint split;
+        # attribute them only when the card supports exactly one endpoint,
+        # so the matrix never claims a split the source does not state.
+        overview_apis, overview_endpoints = _parse_overview_matrix(markdown)
+        supported = [name for name, ok in overview_endpoints.items() if ok]
+        if overview_apis and len(supported) == 1:
+            surfaces = {supported[0]: overview_apis}
+    if surfaces:
+        api_order = ("messages", "responses", "chat_completions", "converse", "invoke")
+        record["api_surfaces"] = {
+            endpoint: {
+                api: values[api]
+                for api in (*api_order, *sorted(set(values) - set(api_order)))
+                if api in values
+            }
+            for endpoint, values in surfaces.items()
+        }
     prompt_cache = _parse_prompt_caching(markdown)
     if prompt_cache is not None:
         record["prompt_cache"] = prompt_cache
@@ -1264,6 +1291,146 @@ def fetch_bedrock_compaction_models(fetcher=None) -> set[str]:
     return parse_bedrock_compaction_models(fetch_fn(COMPACTION_SOURCE))
 
 
+def _parse_overview_matrix(markdown: str) -> tuple[dict[str, bool], dict[str, bool]]:
+    """API and endpoint support from a card's overview table.
+
+    Cards without per-endpoint API tables carry an overview table whose
+    "APIs supported" column lists one API per row ("Invoke — Yes") and
+    whose "Endpoints supported" column does the same for endpoints.
+    Returns (apis, endpoints) with normalized names; either may be
+    empty when the card has no such table.
+    """
+    apis: dict[str, bool] = {}
+    endpoints: dict[str, bool] = {}
+    for headers, rows in _markdown_tables(markdown):
+        normalized = [_clean_markdown(header).lower() for header in headers]
+        api_index = next(
+            (i for i, header in enumerate(normalized) if "apis supported" in header),
+            None,
+        )
+        endpoint_index = next(
+            (
+                i
+                for i, header in enumerate(normalized)
+                if "endpoints supported" in header
+            ),
+            None,
+        )
+        if api_index is None and endpoint_index is None:
+            continue
+        for row in rows:
+            if api_index is not None and api_index < len(row):
+                cell = _clean_markdown(row[api_index])
+                match = re.match(
+                    r"(?:not-supported|supported)?\s*(.+?)\s*[—–-]\s*(Yes|No)\s*$",
+                    cell,
+                    re.IGNORECASE,
+                )
+                if match:
+                    name = re.sub(r"\s+", "_", match.group(1).strip().lower())
+                    if name == "invokemodelwithbidirectionalstream":
+                        name = "invoke_bidirectional_stream"
+                    apis[name] = match.group(2).lower() == "yes"
+            if endpoint_index is not None and endpoint_index < len(row):
+                cell = _clean_markdown(row[endpoint_index])
+                match = re.match(
+                    r"(?:not-supported|supported)?\s*(bedrock-[a-z-]+)\s*[—–-]\s*(Yes|No)\s*$",
+                    cell,
+                    re.IGNORECASE,
+                )
+                if match:
+                    endpoints[match.group(1).lower()] = match.group(2).lower() == "yes"
+    return apis, endpoints
+
+
+def _invoke_availability(model: dict) -> bool | None:
+    """Whether Invoke is offered: True, affirmatively False, or None.
+
+    The flag wins when present; otherwise the recorded matrix decides.
+    None means the catalog has no statement either way.
+    """
+    if model.get("supports_invoke") is not None:
+        return bool(model["supports_invoke"])
+    surfaces = model.get("api_surfaces") or {}
+    if surfaces:
+        return any(
+            isinstance(endpoint, dict) and endpoint.get("invoke")
+            for endpoint in surfaces.values()
+        )
+    return None
+
+
+def bedrock_invoke_format(model: dict) -> dict | None:
+    """Native InvokeModel body format for a Bedrock model record.
+
+    Derived from AWS's InvokeModel documentation, whose request and
+    response examples are per model family: each family has its own
+    body format, and they differ in how a system prompt and tools are
+    passed. Returns None for families whose Invoke body format has not
+    been verified from official documentation, and for models whose
+    recorded API surfaces do not affirmatively offer Invoke.
+    """
+    if _invoke_availability(model) is not True:
+        return None
+    model_id = str(model.get("model_id", "")).lower()
+    if model_id.startswith("anthropic."):
+        return {"format": "anthropic_messages", "system": "field", "tools": True}
+    if model_id.startswith("amazon.nova-"):
+        if any(part in model_id for part in ("sonic", "canvas", "reel", "embed")):
+            return None
+        return {"format": "nova_messages", "system": "field", "tools": True}
+    if model_id.startswith("amazon.titan-text"):
+        return {"format": "titan_text", "system": "prompt", "tools": False}
+    if model_id.startswith("amazon.ergo-"):
+        return {"format": "openai_chat_completions", "system": "role", "tools": None}
+    if model_id.startswith("openai."):
+        return {"format": "openai_chat_completions", "system": "role", "tools": True}
+    if model_id.startswith("meta."):
+        return {"format": "llama_prompt", "system": "prompt", "tools": False}
+    if model_id.startswith("mistral."):
+        if any(
+            part in model_id
+            for part in ("mistral-large", "mistral-medium", "magistral")
+        ):
+            return {"format": "mistral_chat", "system": "role", "tools": True}
+        if any(part in model_id for part in ("mistral-7b", "mixtral", "mistral-small")):
+            return {"format": "mistral_completion", "system": "prompt", "tools": False}
+        return None
+    if model_id.startswith("cohere."):
+        if "command-r" in model_id:
+            return {"format": "cohere_chat", "system": None, "tools": None}
+        if "command" in model_id:
+            return {"format": "cohere_completion", "system": None, "tools": None}
+        return None
+    if model_id.startswith("deepseek."):
+        if "v3.2" in model_id or "v3-2" in model_id:
+            # V3.2's Invoke body is a messages array (its model card's
+            # Invoke example sends {"messages": [...], "max_tokens": ...}),
+            # unlike the R1 / V3.1 prompt-completion format.
+            return {"format": "deepseek_messages", "system": None, "tools": None}
+        return {"format": "deepseek_prompt", "system": "prompt", "tools": False}
+    return None
+
+
+def apply_bedrock_invoke_format(models: list[dict]) -> int:
+    """Set invoke_format on every record whose family format is verified.
+
+    A previously recorded format is removed only when Invoke is
+    affirmatively not offered anymore; unknown availability keeps it.
+    """
+    changed = 0
+    for model in models:
+        derived = bedrock_invoke_format(model)
+        if derived is not None:
+            if model.get("invoke_format") != derived:
+                model["invoke_format"] = derived
+                changed += 1
+        elif "invoke_format" in model and _invoke_availability(model) is False:
+            del model["invoke_format"]
+            changed += 1
+    return changed
+
+
 def apply_bedrock_compaction(models: list[dict], supported: set[str]) -> int:
     """Apply the Bedrock threshold-compaction derivation. Returns changes."""
     changed = 0
@@ -1365,6 +1532,9 @@ def _merge_official_model(existing: dict, official: dict) -> dict:
         "supports_anthropic_api",
         "supports_prompt_cache",
         "prompt_cache",
+        "supports_invoke",
+        "api_surfaces",
+        "invoke_format",
         "knowledge_cutoff",
         "deprecated",
         "license_type",
@@ -1378,12 +1548,28 @@ def _merge_official_model(existing: dict, official: dict) -> dict:
         "supports_responses_api",
         "supports_reasoning_effort",
         "supports_anthropic_api",
+        "supports_invoke",
     }
+    # When the official record carries the parsed API matrix, the three
+    # surface flags are backed by that matrix and refresh normally; the
+    # conservative keep below protects values whose card parse could not
+    # read the API tables at all.
+    matrix_backed_flags = (
+        {
+            "supports_anthropic_api",
+            "supports_responses_api",
+            "supports_chat_completion",
+            "supports_invoke",
+        }
+        if "api_surfaces" in official
+        else set()
+    )
     for key in refresh_fields:
         if key not in official:
             continue
         if (
             key in conservative_flags
+            and key not in matrix_backed_flags
             and official[key] is False
             and merged.get(key) is True
         ):
@@ -1480,6 +1666,7 @@ def build(
             model.pop("computer_use", None)
     mirrored = mirror_claude_effort_values(models)
     tool_search_changed = apply_bedrock_tool_search(models)
+    invoke_format_changed = apply_bedrock_invoke_format(models)
     try:
         compaction_changed = apply_bedrock_compaction(
             models, fetch_bedrock_compaction_models()
@@ -1493,6 +1680,7 @@ def build(
     print(f"Bedrock Claude Computer Use models inserted={bedrock_claude_inserted}")
     print(f"Bedrock Claude effort records mirrored={mirrored}")
     print(f"Bedrock tool search records updated={tool_search_changed}")
+    print(f"Bedrock invoke format records updated={invoke_format_changed}")
     return dedupe_model_ids(models)
 
 
