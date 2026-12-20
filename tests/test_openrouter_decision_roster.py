@@ -174,6 +174,96 @@ def test_add_decision_models_merges_only_missing(monkeypatch) -> None:
     assert [m["id"] for m in merged] == ["typesafe/jev-1.13", "baseten/groundhog-1"]
 
 
+def test_decision_only_model_is_not_a_chat_model() -> None:
+    row = updater.map_model(dict(JEV_113))
+
+    assert row["supports_chat_completion"] is False
+    assert row["supports_streaming"] is False
+    assert row["supports_function_calling"] is False
+    assert row["supports_json_mode"] is False
+
+
+JEV_114_CHAT = {
+    "id": "typesafe/jev-1.14",
+    "canonical_slug": "typesafe/jev-1.14-20261001",
+    "name": "TypeSafe: Jev 1.14",
+    "created": 1791000000,
+    "context_length": 262144,
+    "architecture": {
+        "modality": "text+image->text",
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"],
+        "tokenizer": "Other",
+        "instruct_type": None,
+    },
+    "pricing": {"prompt": "0.000000042", "completion": "0.000000042"},
+    "top_provider": {
+        "context_length": 262144,
+        "max_completion_tokens": 235929,
+        "is_moderated": False,
+    },
+    "supported_parameters": [],
+    "knowledge_cutoff": None,
+    "expiration_date": None,
+}
+
+JEV_114_ROSTER = {
+    **JEV_114_CHAT,
+    "architecture": {
+        **JEV_114_CHAT["architecture"],
+        "modality": "text+image->decisions",
+        "output_modalities": ["decisions"],
+    },
+}
+
+
+def test_add_decision_models_merges_the_modality_into_an_existing_record(
+    monkeypatch,
+) -> None:
+    import copy
+
+    monkeypatch.setattr(
+        updater,
+        "fetch_decision_models",
+        lambda: [copy.deepcopy(JEV_114_ROSTER)],
+    )
+    raw_models = [copy.deepcopy(JEV_114_CHAT)]
+    merged = updater.add_decision_models(raw_models)
+
+    assert [m["id"] for m in merged] == ["typesafe/jev-1.14"]
+    assert merged[0]["architecture"]["output_modalities"] == ["text", "decisions"]
+
+    row = updater.map_model(merged[0])
+    assert row["output_modalities"] == ["text", "decision"]
+    assert row["decision"]["decision"] is True
+    assert row["decision"]["endpoints"] == [ALPHA]
+    # A dual chat+decision model keeps its chat-route flags.
+    assert row["supports_chat_completion"] is True
+    assert row["supports_streaming"] is True
+    assert row["supports_responses_api"] is True
+
+
+def test_chat_completion_decision_model_keeps_its_chat_flags() -> None:
+    raw = {
+        "id": "togethercomputer/tev1-4b-experimental",
+        "name": "Together: TEV1 4B Experimental",
+        "context_length": 32768,
+        "architecture": {
+            "input_modalities": ["text"],
+            "output_modalities": ["decisions"],
+        },
+        "supported_parameters": [],
+        "top_provider": {"context_length": 32768, "max_completion_tokens": 4096},
+        "pricing": {"prompt": "0", "completion": "0"},
+    }
+    row = updater.map_model(raw)
+
+    assert row["output_modalities"] == ["decision"]
+    assert row["supports_chat_completion"] is True
+    assert row["supports_streaming"] is True
+    assert row["supports_responses_api"] is True
+
+
 def test_the_hand_written_decision_route_list_is_gone() -> None:
     assert not hasattr(updater, "DECISION_ROUTES")
     assert not hasattr(updater, "build_decision_routes")

@@ -300,17 +300,40 @@ def fetch_decision_models() -> list[dict]:
 
 
 def add_decision_models(raw_models: list[dict]) -> list[dict]:
-    """Merge in Decisions-roster models missing from the other sources."""
-    known = {str(m.get("id", "")).casefold() for m in raw_models}
+    """Merge the Decisions roster into the other sources' models.
+
+    A roster model no other source carries is appended whole.  A
+    roster model whose ID is already present (a chat model that
+    also serves decisions, e.g. typesafe/jev-1.14) keeps its own
+    record; only the roster's output modalities are merged in, so
+    map_model() still shapes its decision block.
+    """
+    by_id = {str(m.get("id", "")).casefold(): m for m in raw_models}
     added = 0
+    merged = 0
     for model in fetch_decision_models():
         model_id = str(model.get("id", ""))
-        if not model_id or model_id.casefold() in known:
+        if not model_id:
             continue
-        raw_models.append(model)
-        known.add(model_id.casefold())
-        added += 1
+        existing = by_id.get(model_id.casefold())
+        if existing is None:
+            raw_models.append(model)
+            by_id[model_id.casefold()] = model
+            added += 1
+            continue
+        arch = existing.setdefault("architecture", {})
+        out = list(arch.get("output_modalities") or [])
+        roster_out = (model.get("architecture") or {}).get("output_modalities") or []
+        changed = False
+        for modality in roster_out:
+            if modality not in out:
+                out.append(modality)
+                changed = True
+        if changed:
+            arch["output_modalities"] = out
+            merged += 1
     print(f"decisions-only models added: {added}", flush=True)
+    print(f"decisions modality merged into existing: {merged}", flush=True)
     return raw_models
 
 
@@ -722,10 +745,17 @@ def map_model(raw: dict) -> dict:
         row["output_modalities"] = [
             "decision" if modality == "decisions" else modality for modality in out_mod
         ]
-        if not chat_decision:
-            # The Decisions endpoint is not the OpenAI-compatible Responses
-            # API, unlike the gateway's chat routes.
+        if not chat_decision and "text" not in out_mod:
+            # Decision-only model: it serves the Decisions endpoint,
+            # which is not the OpenAI-compatible chat API, so none of
+            # the chat-route flags apply.  Models curated as
+            # chat-completion decisions (chat_decision) and dual
+            # chat+decision models keep their chat flags.
             row["supports_responses_api"] = False
+            row["supports_chat_completion"] = False
+            row["supports_streaming"] = False
+            row["supports_function_calling"] = False
+            row["supports_json_mode"] = False
         endpoint = f"{BASE_URL}/chat/completions" if chat_decision else DECISIONS_URL
         checked_today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if decision_spec is None:
