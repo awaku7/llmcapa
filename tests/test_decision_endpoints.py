@@ -21,11 +21,8 @@ PERPLEXITY_DECIDER = "pplx-decider-v1.1-27b"
 OPENROUTER_ALPHA_DECISION_MODELS = {
     "cloudflare/clef",
     "cloudflare/clef-flash",
-    "inception/mercury-decide",
     "jaredpalmer/kev-4b",
-    "liquid/d1",
     "openai/gpt-6-luna-decisions",
-    "perplexity/pplx-decider-v1.1-27b",
     "respan/span-01",
     "respan/span-01-lite",
     "upstage/solar-decide",
@@ -103,23 +100,29 @@ def test_openrouter_decision_routes_have_explicit_gateway_endpoints():
         assert cap.decision.extra["endpoint_protocol"] == "openrouter-alpha-decisions"
 
 
-def test_openrouter_refresh_retains_curated_decision_route_missing_from_api():
-    model_id = "perplexity/pplx-decider-v1.1-27b"
+def test_openrouter_refresh_retires_curated_decision_route_missing_from_api():
+    # Policy (2026-12-20): a curated route absent from the successfully
+    # fetched listing is retired, not retained. It is carried one last
+    # time marked deprecated so the refresh pipeline drops it and
+    # records the tombstone.
+    model_id = "cloudflare/clef"
     previous = {
         model_id: {
             "model_id": model_id,
             "decision": {"decision": True},
+            "deprecated": False,
             "extra": {"source": "https://openrouter.ai/api/v1/models"},
         }
     }
 
-    retained = openrouter_updater.retain_missing_curated_decision_routes(
-        [], previous, checked_at="2026-10-28"
+    retired = openrouter_updater.retire_missing_curated_decision_routes(
+        [], previous, checked_at="2026-12-20"
     )
 
-    assert retained[0]["model_id"] == model_id
-    assert retained[0]["extra"]["not_listed_in_current_provider_refresh"] is True
-    assert retained[0]["extra"]["provider_refresh_checked_at"] == "2026-10-28"
+    assert retired[0]["model_id"] == model_id
+    assert retired[0]["deprecated"] is True
+    assert retired[0]["extra"]["not_listed_in_current_provider_refresh"] is True
+    assert retired[0]["extra"]["provider_refresh_checked_at"] == "2026-12-20"
 
 
 def test_openai_native_decisions_api_endpoint_is_distinguished():
@@ -150,8 +153,8 @@ def test_openrouter_jev_exposes_both_documented_api_surfaces():
 
 def test_openrouter_updater_preserves_decision_endpoint_metadata():
     raw = {
-        "id": "perplexity/pplx-decider-v1.1-27b",
-        "name": "Perplexity Decider",
+        "id": "openai/gpt-6-luna-decisions",
+        "name": "OpenAI: GPT-6 Luna (decisions)",
         "context_length": 262144,
         "architecture": {
             "input_modalities": ["text", "image"],
@@ -167,8 +170,9 @@ def test_openrouter_updater_preserves_decision_endpoint_metadata():
     assert cap.decision is not None
     assert cap.decision.endpoints == ("https://openrouter.ai/api/alpha/decisions",)
     assert cap.decision.extra["upstream_endpoint"] == (
-        "https://api.perplexity.ai/v1/decisions"
+        "https://api.openai.com/v1/decisions"
     )
+    assert cap.decision.extra["upstream_protocol"] == "openai-decisions-v1"
 
 
 def test_together_tev1_is_marked_as_chat_completion_not_decisions_api():

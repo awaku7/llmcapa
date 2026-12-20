@@ -2,6 +2,8 @@
 
 Sources:
 - GET https://openrouter.ai/api/v1/models  (live; scratch _scratch_openrouter_models.json)
+- Decisions roster: GET https://openrouter.ai/api/v1/models?output_modalities=decisions
+  (the unfiltered list omits decision models; see the Decisions guide)
 - Docs: https://openrouter.ai/docs
 - Pricing page: https://openrouter.ai/models
 
@@ -38,6 +40,8 @@ DECISIONS_DOCS = (
     "https://openrouter.ai/docs/api/api-reference/alphadecisions/"
     "submit-a-decisions-questions-and-answers-request"
 )
+DECISIONS_API_URL = f"{API_URL}?output_modalities=decisions"
+SYSTEMONE_URL = "https://openrouter.ai/api/v1/systemone"
 FRONTEND_API_URL = (
     "https://openrouter.ai/api/frontend/v1/models/find?active=true&fmt=cards"
 )
@@ -253,16 +257,11 @@ def fetch_frontend_models() -> list[dict]:
 def add_frontend_models(raw_models: list[dict]) -> list[dict]:
     """Add public /models entries missing from the authoritative API snapshot."""
     known = {str(m.get("id", "")).casefold() for m in raw_models}
-    special_routes = {
-        route.casefold()
-        for d in DECISION_ROUTES
-        for route in (d["model_id"], d.get("tilde_alias", ""))
-    }
     added = 0
     for model in fetch_frontend_models():
         model_id = str(model.get("id", ""))
         normalized_id = model_id.casefold()
-        if not model_id or normalized_id in known or normalized_id in special_routes:
+        if not model_id or normalized_id in known:
             continue
         raw_models.append(model)
         known.add(normalized_id)
@@ -271,27 +270,80 @@ def add_frontend_models(raw_models: list[dict]) -> list[dict]:
     return raw_models
 
 
-# Non-text decision routes served by OpenRouter.
-#
-# TypeSafe's System One models are not language models: they return typed
-# decisions with calibrated probabilities instead of generated text. They are
-# also not exposed by GET /api/v1/models, and they are reached through the
-# alpha Decisions endpoint rather than /api/v1, so they are added here as
-# synthetic rows instead of being derived from the models API.
-DECISION_ROUTES: list[dict[str, Any]] = [
-    {
-        "model_id": "typesafe/jev-1.13",
-        "tilde_alias": "~typesafe/jev-latest",
-        "display_name": "TypeSafe: Jev 1.13 (decisions)",
-        "display_name_alias": "OpenRouter ~ TypeSafe Jev (latest)",
-        "ctx": 64_000,
-        "input": 0.042,
-        "output": 0.0,
-        "endpoint": "https://openrouter.ai/api/alpha/decisions",
-        "systemone_endpoint": "https://openrouter.ai/api/v1/systemone",
-        "resolves_hint": "typesafe/jev-*",
-    },
-]
+def fetch_decision_models() -> list[dict]:
+    """Fetch the official Decisions roster from the Models API.
+
+    The Decisions guide documents ``GET /api/v1/models?output_modalities=
+    decisions`` as the way to list decision models; the unfiltered list
+    omits them entirely.  The roster is a correctness input for the
+    decision records, so a failed fetch stops the refresh instead of
+    silently keeping stale decision data.
+    """
+    try:
+        req = urllib.request.Request(
+            DECISIONS_API_URL,
+            headers={
+                "User-Agent": "llmcapa-updater/1.0",
+                "Accept": "application/json",
+            },
+        )
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=90, context=ctx) as resp:
+            data = json.load(resp)
+    except Exception as exc:
+        raise RuntimeError(f"decisions roster fetch failed: {exc}") from exc
+    models = data.get("data") or data
+    if not isinstance(models, list) or not models:
+        raise RuntimeError("empty decisions roster from API")
+    print(f"fetched decisions roster: {len(models)} models", flush=True)
+    return models
+
+
+def add_decision_models(raw_models: list[dict]) -> list[dict]:
+    """Merge the Decisions roster into the other sources' models.
+
+    A roster model no other source carries is appended whole.  A
+    roster model whose ID is already present (a chat model that
+    also serves decisions, e.g. typesafe/jev-1.14) keeps its own
+    record; only the roster's output modalities are merged in, so
+    map_model() still shapes its decision block.
+    """
+    by_id = {str(m.get("id", "")).casefold(): m for m in raw_models}
+    added = 0
+    merged = 0
+    for model in fetch_decision_models():
+        model_id = str(model.get("id", ""))
+        if not model_id:
+            continue
+        existing = by_id.get(model_id.casefold())
+        if existing is None:
+            raw_models.append(model)
+            by_id[model_id.casefold()] = model
+            added += 1
+            continue
+        arch = existing.setdefault("architecture", {})
+        out = list(arch.get("output_modalities") or [])
+        roster_out = (model.get("architecture") or {}).get("output_modalities") or []
+        changed = False
+        for modality in roster_out:
+            if modality not in out:
+                out.append(modality)
+                changed = True
+        if changed:
+            arch["output_modalities"] = out
+            merged += 1
+    print(f"decisions-only models added: {added}", flush=True)
+    print(f"decisions modality merged into existing: {merged}", flush=True)
+    return raw_models
+
+
+# Decision routes are not hand-listed here anymore.  The official
+# Decisions guide documents the roster query
+# ``GET /api/v1/models?output_modalities=decisions``; add_decision_models()
+# merges that roster into the refresh and map_model() shapes every
+# decisions-modality record from it.  Per-model decision detail the API
+# does not state (question kinds, upstream protocol, ...) stays curated in
+# OPENROUTER_DECISION_MODEL_META below.
 
 
 OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
@@ -307,22 +359,10 @@ OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
         "upstream_endpoint": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clef-flash",
         "calibrated_confidence": True,
     },
-    "inception/mercury-decide": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "systemone-compatible",
-        "upstream_endpoint_path": "/v1/systemone",
-        "calibrated_confidence": True,
-    },
     "jaredpalmer/kev-4b": {
         "question_kinds": ["noul", "choice", "score"],
         "upstream_protocol": "typesafe-systemone-compatible",
         "upstream_endpoint_path": "/v1/systemone",
-        "calibrated_confidence": True,
-    },
-    "liquid/d1": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "typesafe-systemone-compatible",
-        "upstream_endpoint": "https://api.liquid.ai/decisions/v1/systemone",
         "calibrated_confidence": True,
     },
     "openai/gpt-6-luna-decisions": {
@@ -337,13 +377,6 @@ OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
         ],
         "upstream_protocol": "openai-decisions-v1",
         "upstream_endpoint": "https://api.openai.com/v1/decisions",
-    },
-    "perplexity/pplx-decider-v1.1-27b": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "perplexity-decisions-v1",
-        "upstream_endpoint": "https://api.perplexity.ai/v1/decisions",
-        "systemone_schema_compatible": True,
-        "typesafe_sdk_compatibility": "not-documented",
     },
     "respan/span-01": {
         "question_kinds": ["noul"],
@@ -369,6 +402,32 @@ OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
         "upstream_endpoint_path": "/v1/chat/completions",
         "systemone_schema_compatible": False,
         "chat_completion": True,
+    },
+    "typesafe/jev-1.13": {
+        "question_kinds": ["choice", "score", "noul"],
+        "answer_fields": [
+            "choice",
+            "score",
+            "noul",
+            "probabilities",
+            "confidence",
+        ],
+        "calibrated_confidence": True,
+        "endpoints": [DECISIONS_URL, SYSTEMONE_URL],
+        "typesafe_sdk_compatibility": True,
+    },
+    "~typesafe/jev-latest": {
+        "question_kinds": ["choice", "score", "noul"],
+        "answer_fields": [
+            "choice",
+            "score",
+            "noul",
+            "probabilities",
+            "confidence",
+        ],
+        "calibrated_confidence": True,
+        "endpoints": [DECISIONS_URL, SYSTEMONE_URL],
+        "typesafe_sdk_compatibility": True,
     },
     "upstage/solar-decide": {
         "question_kinds": ["noul", "choice", "score"],
@@ -681,38 +740,33 @@ def map_model(raw: dict) -> dict:
         row["reasoning_effort_values"] = list(DEFAULT_EFFORT)
 
     decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
-    if decision_spec is not None:
-        chat_decision = bool(decision_spec.get("chat_completion"))
+    if decision_spec is not None or "decisions" in out_mod:
+        chat_decision = bool((decision_spec or {}).get("chat_completion"))
         row["output_modalities"] = [
             "decision" if modality == "decisions" else modality for modality in out_mod
         ]
+        if not chat_decision and "text" not in out_mod:
+            # Decision-only model: it serves the Decisions endpoint,
+            # which is not the OpenAI-compatible chat API, so none of
+            # the chat-route flags apply.  Models curated as
+            # chat-completion decisions (chat_decision) and dual
+            # chat+decision models keep their chat flags.
+            row["supports_responses_api"] = False
+            row["supports_chat_completion"] = False
+            row["supports_streaming"] = False
+            row["supports_function_calling"] = False
+            row["supports_json_mode"] = False
         endpoint = f"{BASE_URL}/chat/completions" if chat_decision else DECISIONS_URL
-        decision_extra = {
-            "endpoint_protocol": (
-                "openai-compatible-chat-completions"
-                if chat_decision
-                else "openrouter-alpha-decisions"
-            ),
-            "systemone_schema_compatible": decision_spec.get(
-                "systemone_schema_compatible", not chat_decision
-            ),
-            "upstream_provider": native_provider,
-            "upstream_protocol": decision_spec["upstream_protocol"],
-            "endpoint_docs": DECISIONS_DOCS if not chat_decision else SOURCE_DOCS,
-        }
-        for key in (
-            "upstream_endpoint",
-            "upstream_endpoint_path",
-            "typesafe_sdk_compatibility",
-        ):
-            if key in decision_spec:
-                decision_extra[key] = decision_spec[key]
-        row["decision"] = {
-            "decision": True,
-            "question_kinds": decision_spec["question_kinds"],
-            "answer_fields": decision_spec.get(
-                "answer_fields",
-                [
+        checked_today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if decision_spec is None:
+            # Roster-derived decision model without curated detail: record
+            # only what the API itself states.  Question kinds and the
+            # upstream protocol stay unknown until the model is curated in
+            # OPENROUTER_DECISION_MODEL_META.
+            row["decision"] = {
+                "decision": True,
+                "question_kinds": [],
+                "answer_fields": [
                     "type",
                     "noul",
                     "choice",
@@ -721,25 +775,87 @@ def map_model(raw: dict) -> dict:
                     "confidence",
                     "legend",
                 ],
-            ),
-            "returns_probabilities": decision_spec.get("returns_probabilities", True),
-            "returns_confidence": decision_spec.get("returns_confidence", True),
-            "calibrated_confidence": decision_spec.get("calibrated_confidence"),
-            "parallel_questions": decision_spec.get("parallel_questions", True),
-            "free_form_text": decision_spec.get("free_form_text", False),
-            "type_errors_possible": decision_spec.get("type_errors_possible", False),
-            "deterministic": None,
-            "state_shapes": ["string", "json_object", "array"],
-            "max_state_tokens": None,
-            "max_total_tokens": ctx or None,
-            "output_token_billing": False if pout == 0.0 else None,
-            "endpoints": [endpoint],
-            "source_url": f"https://openrouter.ai/{mid}",
-            "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "status": "documented",
-            "extra": decision_extra,
-        }
-
+                "returns_probabilities": None,
+                "returns_confidence": None,
+                "calibrated_confidence": None,
+                "parallel_questions": None,
+                "free_form_text": False,
+                "type_errors_possible": False,
+                "deterministic": None,
+                "state_shapes": ["string", "json_object", "array"],
+                "max_state_tokens": None,
+                "max_total_tokens": ctx or None,
+                "output_token_billing": False if pout == 0.0 else None,
+                "endpoints": [endpoint],
+                "source_url": f"https://openrouter.ai/{mid}",
+                "checked_at": checked_today,
+                "status": "documented",
+                "extra": {
+                    "endpoint_protocol": "openrouter-alpha-decisions",
+                    "upstream_provider": native_provider,
+                    "endpoint_docs": DECISIONS_DOCS,
+                },
+            }
+        else:
+            decision_extra = {
+                "endpoint_protocol": (
+                    "openai-compatible-chat-completions"
+                    if chat_decision
+                    else "openrouter-alpha-decisions"
+                ),
+                "systemone_schema_compatible": decision_spec.get(
+                    "systemone_schema_compatible", not chat_decision
+                ),
+                "upstream_provider": native_provider,
+            }
+            if decision_spec.get("upstream_protocol") is not None:
+                decision_extra["upstream_protocol"] = decision_spec["upstream_protocol"]
+            decision_extra["endpoint_docs"] = (
+                DECISIONS_DOCS if not chat_decision else SOURCE_DOCS
+            )
+            for key in (
+                "upstream_endpoint",
+                "upstream_endpoint_path",
+                "typesafe_sdk_compatibility",
+            ):
+                if key in decision_spec:
+                    decision_extra[key] = decision_spec[key]
+            row["decision"] = {
+                "decision": True,
+                "question_kinds": decision_spec["question_kinds"],
+                "answer_fields": decision_spec.get(
+                    "answer_fields",
+                    [
+                        "type",
+                        "noul",
+                        "choice",
+                        "score",
+                        "probabilities",
+                        "confidence",
+                        "legend",
+                    ],
+                ),
+                "returns_probabilities": decision_spec.get(
+                    "returns_probabilities", True
+                ),
+                "returns_confidence": decision_spec.get("returns_confidence", True),
+                "calibrated_confidence": decision_spec.get("calibrated_confidence"),
+                "parallel_questions": decision_spec.get("parallel_questions", True),
+                "free_form_text": decision_spec.get("free_form_text", False),
+                "type_errors_possible": decision_spec.get(
+                    "type_errors_possible", False
+                ),
+                "deterministic": None,
+                "state_shapes": ["string", "json_object", "array"],
+                "max_state_tokens": None,
+                "max_total_tokens": ctx or None,
+                "output_token_billing": False if pout == 0.0 else None,
+                "endpoints": list(decision_spec.get("endpoints") or [endpoint]),
+                "source_url": f"https://openrouter.ai/{mid}",
+                "checked_at": checked_today,
+                "status": "documented",
+                "extra": decision_extra,
+            }
     return row
 
 
@@ -796,103 +912,6 @@ def build_latest_aliases() -> list[dict]:
                 },
             }
         )
-    return rows
-
-
-def build_decision_routes() -> list[dict]:
-    """Rows for decision routes that the models API does not expose."""
-    rows: list[dict] = []
-    for d in DECISION_ROUTES:
-        mid = d["model_id"]
-        tilde = d["tilde_alias"]
-        decision = {
-            "decision": True,
-            "question_kinds": ["choice", "score", "noul"],
-            "answer_fields": [
-                "choice",
-                "score",
-                "noul",
-                "probabilities",
-                "confidence",
-            ],
-            "returns_probabilities": True,
-            "returns_confidence": True,
-            "calibrated_confidence": True,
-            "parallel_questions": True,
-            "free_form_text": False,
-            "type_errors_possible": False,
-            "output_token_billing": False,
-            "endpoints": [d["endpoint"], d["systemone_endpoint"]],
-            "source_url": SOURCE_DOCS,
-            "checked_at": "2026-09-19",
-            "status": "documented",
-            "extra": {
-                "openai_compatible": False,
-                "availability": "alpha",
-                "endpoint_protocol": "openrouter-alpha-decisions",
-                "systemone_schema_compatible": True,
-                "typesafe_sdk_compatibility": True,
-                "systemone_endpoint": d["systemone_endpoint"],
-                "upstream_route": mid,
-            },
-        }
-        base_extra = {
-            "source": API_URL,
-            "docs": SOURCE_DOCS,
-            "base_url": BASE_URL,
-            "tier": "decisions",
-            "synthetic": True,
-            "endpoint": d["endpoint"],
-            "systemone_endpoint": d["systemone_endpoint"],
-            "endpoint_protocol": "openrouter-alpha-decisions",
-            "resolves_hint": d["resolves_hint"],
-            "features": ["decision_output", "decisions_api"],
-        }
-        for row_id, row_name, aliases in (
-            (mid, d["display_name"], [mid.split("/", 1)[1]]),
-            (
-                tilde,
-                d["display_name_alias"],
-                [tilde.lstrip("~"), f"openrouter/{tilde}"],
-            ),
-        ):
-            rows.append(
-                {
-                    "provider": "openrouter",
-                    "model_id": row_id,
-                    "display_name": row_name,
-                    "context_window": d["ctx"],
-                    "max_output_tokens": 0,
-                    "input_modalities": ["text"],
-                    "output_modalities": ["decision"],
-                    "supports_function_calling": False,
-                    "supports_json_mode": True,
-                    "supports_streaming": False,
-                    "supports_vision": False,
-                    "supports_reasoning": False,
-                    "supports_chat_completion": False,
-                    # The Decisions endpoint lives outside /api/v1 and is not
-                    # the OpenAI-compatible Responses API.
-                    "supports_responses_api": False,
-                    "supports_reasoning_effort": False,
-                    "supports_thinking_budget": False,
-                    "supports_anthropic_api": False,
-                    "supports_google_api": False,
-                    "supports_fim": False,
-                    "tokenizer_name": "",
-                    "knowledge_cutoff": None,
-                    "deprecated": False,
-                    "aliases": aliases,
-                    "license_type": "special",
-                    "pricing": {
-                        "input_per_1m": d["input"],
-                        "output_per_1m": d["output"],
-                        "currency": "USD",
-                    },
-                    "decision": decision,
-                    "extra": dict(base_extra),
-                }
-            )
     return rows
 
 
@@ -999,7 +1018,11 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
                 and identity
                 and all(old_tier.get(key) == value for key, value in identity.items())
             ]
-            if not matches and not identity and len(old_overrides) == len(live_overrides):
+            if (
+                not matches
+                and not identity
+                and len(old_overrides) == len(live_overrides)
+            ):
                 matches = [live_index] if live_index not in used_old else []
             if not matches:
                 continue
@@ -1042,18 +1065,22 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
     return merged
 
 
-def retain_missing_curated_decision_routes(
+def retire_missing_curated_decision_routes(
     models: list[dict],
     previous_by_id: dict[str, dict],
     *,
     checked_at: str | None = None,
 ) -> list[dict]:
-    """Keep curated decision routes when a refresh omits them from the API.
+    """Retire curated decision routes the refresh no longer lists.
 
-    OpenRouter's model listing can stop returning a route while its separately
-    documented Decisions API metadata remains useful for compatibility. Retain
-    only previously cataloged routes with explicit decision metadata, and mark
-    them as absent from this refresh rather than inventing new model records.
+    Policy (2026-12-20): a model absent from a successfully fetched
+    official listing is retired, not retained. This runs only after the
+    Decisions roster was fetched -- add_decision_models() raises when
+    that fetch fails -- so absence here is the provider's current
+    offering, not a fetch gap. The previous record is carried one last
+    time marked deprecated, so the refresh pipeline drops it and
+    records the tombstone in scripts/retired_models.json; a route
+    already marked deprecated is not carried again.
     """
     checked_at = checked_at or datetime.now(timezone.utc).date().isoformat()
     current_ids = {str(model.get("model_id", "")) for model in models}
@@ -1063,12 +1090,15 @@ def retain_missing_curated_decision_routes(
         previous = previous_by_id.get(model_id)
         if not previous or not isinstance(previous.get("decision"), dict):
             continue
-        retained = dict(previous)
-        extra = dict(retained.get("extra") or {})
+        if previous.get("deprecated") is True:
+            continue
+        retired = dict(previous)
+        retired["deprecated"] = True
+        extra = dict(retired.get("extra") or {})
         extra["not_listed_in_current_provider_refresh"] = True
         extra["provider_refresh_checked_at"] = checked_at
-        retained["extra"] = extra
-        models.append(retained)
+        retired["extra"] = extra
+        models.append(retired)
         current_ids.add(model_id)
     return models
 
@@ -1077,6 +1107,7 @@ def main() -> None:
     raw_models = fetch_models()
     api_model_count = len(raw_models)
     raw_models = add_frontend_models(raw_models)
+    raw_models = add_decision_models(raw_models)
     previous_by_id = {}
     if OUT.exists():
         previous_by_id = {
@@ -1087,10 +1118,8 @@ def main() -> None:
     models = [map_model(r) for r in raw_models if r.get("id")]
     # append synthetic ~latest aliases (not in API)
     models.extend(build_latest_aliases())
-    # append synthetic decision routes (not in the models API)
-    models.extend(build_decision_routes())
     models = dedupe(models)
-    models = retain_missing_curated_decision_routes(models, previous_by_id)
+    models = retire_missing_curated_decision_routes(models, previous_by_id)
     models = [
         preserve_openrouter_metadata(model, previous_by_id.get(model.get("model_id")))
         for model in models
