@@ -755,6 +755,22 @@ def test_meta_image_prices_never_cross_into_the_next_models_row() -> None:
     assert _update_meta.parse_image_prices(text) == {"muse-image-2.0": 0.01}
 
 
+def test_meta_image_roster_requires_both_docs_pages() -> None:
+    import pytest
+
+    ids = _update_meta.image_roster(200, IMAGE_GENERATION_PAGE, 200, MUSE_IMAGE_PAGE)
+    assert ids == ["muse-image-1.0", "muse-image-2.0"]
+
+    # One page failing to render must stop the refresh, not retire the
+    # models that page alone names.
+    with pytest.raises(RuntimeError):
+        _update_meta.image_roster(200, IMAGE_GENERATION_PAGE, None, "")
+    with pytest.raises(RuntimeError):
+        _update_meta.image_roster(404, "", 200, MUSE_IMAGE_PAGE)
+    with pytest.raises(RuntimeError):
+        _update_meta.image_roster(200, "no models here", 200, MUSE_IMAGE_PAGE)
+
+
 def test_meta_image_retirement_requires_an_explicit_statement() -> None:
     assert (
         _update_meta._image_retired(

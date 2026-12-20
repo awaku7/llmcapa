@@ -946,6 +946,28 @@ def parse_image_model_ids(*texts: str) -> list[str]:
     return model_ids
 
 
+def image_roster(
+    image_status: int | None,
+    image_text: str,
+    muse_image_status: int | None,
+    muse_image_text: str,
+) -> list[str]:
+    """The Muse Image roster, from both official image docs pages.
+
+    The two pages together are the roster, so both must have rendered
+    and each must name at least one model. A page that failed to load
+    is a failed roster, not evidence that its models retired: the
+    refresh stops here instead of retiring them by absence.
+    """
+    if image_status != 200 or muse_image_status != 200:
+        raise RuntimeError("official Meta image docs did not render")
+    if not parse_image_model_ids(image_text) or not parse_image_model_ids(
+        muse_image_text
+    ):
+        raise RuntimeError("official Meta image docs name no Muse Image model")
+    return parse_image_model_ids(image_text, muse_image_text)
+
+
 def parse_image_prices(text: str) -> dict[str, float]:
     """Per-model Muse Image prices from the pricing page's table.
 
@@ -1283,9 +1305,9 @@ def build() -> tuple[list[dict], dict]:
     # detailed capability profile parsed from the image-generation
     # page belongs to the model that page documents (the first it
     # names); other versions get the family's documented basics.
-    image_ids = parse_image_model_ids(image_text, muse_image_text)
-    if not image_ids:
-        raise RuntimeError("official Meta image docs name no Muse Image model")
+    image_ids = image_roster(
+        image_status, image_text, muse_image_status, muse_image_text
+    )
     image_prices = parse_image_prices(pricing_text)
     capability_subject = next(iter(parse_image_model_ids(image_text)), None)
     for model_id in image_ids:
