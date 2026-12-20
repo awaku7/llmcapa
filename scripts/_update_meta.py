@@ -626,9 +626,10 @@ _GLIMMER_RETIREMENT = re.compile(
 def parse_glimmer_retired(text: str) -> set[str]:
     """Versions the docs explicitly retire, deprecate, or discontinue.
 
-    Only an explicit statement counts. A version that merely disappears
-    from the table is not evidence of retirement; the refresh fails
-    instead (see ensure_records_preserved).
+    An explicit statement marks the version's own row deprecated. A
+    version that disappears from the table altogether is retired by
+    its absence instead (see retire_unlisted_records); both routes
+    end at the same deprecated record.
     """
     normalized = re.sub(r"\s+", " ", text)
     retired: set[str] = set()
@@ -788,33 +789,34 @@ def build_glimmer_rows(
     ]
 
 
-_PRESERVED_FAMILIES = ("muse-glimmer", "muse-voice-transcribe", "muse-image")
+_ROSTER_FAMILIES = ("muse-glimmer", "muse-voice-transcribe", "muse-image")
 
 
-def ensure_records_preserved(models: list[dict], existing: list[dict]) -> None:
-    """Fail the refresh if a known roster-derived record would disappear.
+def retire_unlisted_records(models: list[dict], existing: list[dict]) -> list[str]:
+    """Carry records the rosters no longer list forward as retired.
 
     Muse Glimmer, Muse Voice Transcribe, and Muse Image records are
     derived from docs rosters rather than the Model API product table.
-    A model leaving a roster is not evidence of retirement: retirement
-    is recorded only when Meta states it, so until then the record
-    stays and a refresh that stops seeing it stops with an error
-    instead of writing a catalog without it.
+    Absence from a roster that parsed successfully is retirement: the
+    existing record is carried into the output marked deprecated,
+    which is how this catalog records a retirement (refresh_catalogs
+    drops deprecated rows and tombstones them in retired_models.json).
+    A roster that cannot be read at all never reaches this point: the
+    page checks and parsers raise first, so a broken page retires
+    nothing. Returns the IDs this call newly marks retired.
     """
     new_ids = {model.get("model_id") for model in models}
-    missing = sorted(
-        model["model_id"]
-        for model in existing
-        if str(model.get("model_id", "")).startswith(_PRESERVED_FAMILIES)
-        and model["model_id"] not in new_ids
-    )
-    if missing:
-        raise ValueError(
-            "refresh would drop existing records: "
-            + ", ".join(missing)
-            + "; if Meta retired them, record the retirement explicitly "
-            "instead of letting the refresh drop them"
-        )
+    retired: list[str] = []
+    for model in existing:
+        model_id = str(model.get("model_id", ""))
+        if not model_id.startswith(_ROSTER_FAMILIES) or model_id in new_ids:
+            continue
+        row = dict(model)
+        if row.get("deprecated") is not True:
+            retired.append(model_id)
+        row["deprecated"] = True
+        models.append(row)
+    return sorted(retired)
 
 
 def _explicitly_retired(text: str, subject: str) -> bool:
@@ -824,9 +826,10 @@ def _explicitly_retired(text: str, subject: str) -> bool:
     name (matched against casefolded text). Only an explicit statement
     counts, and the span between the name and the retirement word
     cannot cross a sentence boundary or another version number, so one
-    version's retirement never marks a sibling. A model that merely
-    disappears from a page is not retired (see
-    ensure_records_preserved); DEPRECATED_MODEL_IDS remains the
+    version's retirement never marks a sibling. This covers models
+    the roster still lists; a model that disappears from its roster
+    altogether is retired by its absence (see
+    retire_unlisted_records). DEPRECATED_MODEL_IDS remains the
     backstop for notices in places these expressions do not cover.
     """
     normalized = re.sub(r"\s+", " ", text).casefold()
@@ -1261,6 +1264,10 @@ def build() -> tuple[list[dict], dict]:
     # listed the model with its version stays as an alias on the first
     # row so existing lookups keep resolving.
     voice_entries = parse_voice_transcribe(pricing_text)
+    if not voice_entries:
+        raise RuntimeError(
+            "official Meta pricing page names no Muse Voice Transcribe model"
+        )
     for index, entry in enumerate(voice_entries):
         models.append(
             voice_transcribe_row(
@@ -1277,6 +1284,8 @@ def build() -> tuple[list[dict], dict]:
     # page belongs to the model that page documents (the first it
     # names); other versions get the family's documented basics.
     image_ids = parse_image_model_ids(image_text, muse_image_text)
+    if not image_ids:
+        raise RuntimeError("official Meta image docs name no Muse Image model")
     image_prices = parse_image_prices(pricing_text)
     capability_subject = next(iter(parse_image_model_ids(image_text)), None)
     for model_id in image_ids:
@@ -1299,12 +1308,10 @@ def build() -> tuple[list[dict], dict]:
             # The detail profile is master data in llmcapa._masters,
             # attached at load time; records carry only the flag.
             row.pop("tool_search", None)
+    retired_unlisted: list[str] = []
     if DATA.exists():
         existing_models = json.loads(DATA.read_text(encoding="utf-8"))["models"]
-        try:
-            ensure_records_preserved(models, existing_models)
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
+        retired_unlisted = retire_unlisted_records(models, existing_models)
     meta = {
         "home_status": home_status,
         "models_status": models_status,
@@ -1320,6 +1327,7 @@ def build() -> tuple[list[dict], dict]:
         "tool_search_documented": tool_search_documented,
         "glimmer_text_len": len(glimmer_text),
         "glimmer_versions": len(glimmer_versions),
+        "retired_unlisted": retired_unlisted,
         "home_has_spark_13": "Muse Spark 1.3" in home_text,
     }
     return models, meta

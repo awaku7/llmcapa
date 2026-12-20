@@ -551,37 +551,65 @@ def test_meta_glimmer_rows_built_from_docs() -> None:
     assert legacy == current
 
 
-def test_meta_glimmer_shrink_guard_fails_closed() -> None:
-    import pytest
-
+def test_meta_glimmer_unlisted_version_is_retired_not_dropped() -> None:
     existing = [
-        {"model_id": "muse-glimmer-30b"},
-        {"model_id": "muse-glimmer-1.5-30b"},
-        {"model_id": "muse-spark-1.3"},
+        {"model_id": "muse-glimmer-30b", "deprecated": False},
+        {"model_id": "muse-glimmer-1.5-30b", "deprecated": False},
+        {"model_id": "muse-spark-1.3", "deprecated": False},
     ]
     complete = [
         {"model_id": "muse-glimmer-30b"},
         {"model_id": "muse-glimmer-1.5-30b"},
     ]
-    # Records outside the roster-derived families are out of scope.
-    _update_meta.ensure_records_preserved(complete, existing)
-    with pytest.raises(ValueError, match="muse-glimmer-1.5-30b"):
-        _update_meta.ensure_records_preserved(complete[:1], existing)
+    # Every roster version regenerated: nothing is retired, and the
+    # record outside the roster-derived families is out of scope.
+    models = [dict(row) for row in complete]
+    assert _update_meta.retire_unlisted_records(models, existing) == []
+    assert models == complete
 
+    # A version the roster stops listing is carried forward marked
+    # deprecated (the catalog's retirement record), not dropped, and
+    # the refresh pipeline drops exactly that carried row.
+    import refresh_catalogs as refresh
 
-def test_meta_shrink_guard_covers_voice_and_image() -> None:
-    import pytest
-
-    existing = [
-        {"model_id": "muse-voice-transcribe-1.0"},
-        {"model_id": "muse-image-1.0"},
-        {"model_id": "muse-image-2.0"},
+    models = [dict(row) for row in complete[:1]]
+    assert _update_meta.retire_unlisted_records(models, existing) == [
+        "muse-glimmer-1.5-30b"
     ]
-    _update_meta.ensure_records_preserved(list(existing), existing)
-    with pytest.raises(ValueError, match="muse-voice-transcribe-1.0"):
-        _update_meta.ensure_records_preserved(existing[1:], existing)
-    with pytest.raises(ValueError, match="muse-image-2.0"):
-        _update_meta.ensure_records_preserved(existing[:2], existing)
+    carried = {row["model_id"]: row for row in models}
+    assert carried["muse-glimmer-1.5-30b"]["deprecated"] is True
+    assert "muse-spark-1.3" not in carried
+    catalog = {"models": models}
+    assert refresh.drop_deprecated_models(catalog) == ["muse-glimmer-1.5-30b"]
+    assert [row["model_id"] for row in catalog["models"]] == ["muse-glimmer-30b"]
+
+
+def test_meta_unlisted_voice_and_image_records_are_retired() -> None:
+    existing = [
+        {"model_id": "muse-voice-transcribe-1.0", "deprecated": False},
+        {"model_id": "muse-image-1.0", "deprecated": False},
+        {"model_id": "muse-image-2.0", "deprecated": False},
+    ]
+    models = [dict(row) for row in existing]
+    assert _update_meta.retire_unlisted_records(models, existing) == []
+    assert all(row["deprecated"] is False for row in models)
+
+    models = [dict(row) for row in existing[1:]]
+    assert _update_meta.retire_unlisted_records(models, existing) == [
+        "muse-voice-transcribe-1.0"
+    ]
+    models = [dict(row) for row in existing[:2]]
+    assert _update_meta.retire_unlisted_records(models, existing) == ["muse-image-2.0"]
+
+
+def test_meta_unlisted_record_already_deprecated_is_carried_not_re_reported() -> None:
+    # A record a standalone run already marked deprecated stays in the
+    # output so the refresh can drop and tombstone it; it is not
+    # reported as newly retired a second time.
+    existing = [{"model_id": "muse-image-1.0", "deprecated": True}]
+    models: list[dict] = []
+    assert _update_meta.retire_unlisted_records(models, existing) == []
+    assert models == [{"model_id": "muse-image-1.0", "deprecated": True}]
 
 
 def test_meta_catalog_carries_glimmer_versions() -> None:
@@ -672,8 +700,9 @@ def test_meta_voice_transcribe_never_defaults_the_price() -> None:
     row = _update_meta.voice_transcribe_row(entries[0], retired=False, aliases=[])
     assert "price_per_hour" not in row["extra"]
 
-    # The model is not listed at all: no record is derived, and the
-    # shrink guard is what reports the loss at refresh time.
+    # The model is not listed at all: no record is derived, and an
+    # empty roster is a parse failure in build(), so the refresh fails
+    # instead of retiring the whole family on an unreadable page.
     assert _update_meta.parse_voice_transcribe("no models here") == []
 
 
