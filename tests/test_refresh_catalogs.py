@@ -45,7 +45,7 @@ def test_case_only_model_id_change_preserves_known_limits():
     updated["models"][0]["context_window"] = 0
     updated["models"][0]["max_output_tokens"] = 0
 
-    assert refresh.retain_unlisted_models(previous, updated) == 0
+    assert refresh.unlisted_model_ids(previous, updated) == []
     assert refresh.preserve_known_capabilities(previous, updated) == 1
     refresh.validate_refreshed_catalog(previous, updated)
     assert len(updated["models"]) == 1
@@ -92,6 +92,49 @@ def test_mass_deletion_can_be_allowed_for_selection_catalogs():
     updated = _catalog("model-1", "model-2")
     diff = refresh.compare_catalogs(previous, updated, allow_mass_removal=True)
     assert len(diff["removed"]) == 18
+
+
+def test_unlisted_model_ids_keep_original_case():
+    previous = _catalog("Kept", "Gone-1")
+    updated = _catalog("kept")
+    assert refresh.unlisted_model_ids(previous, updated) == ["Gone-1"]
+    assert refresh.unlisted_model_ids(previous, previous) == []
+
+
+def test_absence_retirement_limit_scales_with_catalog_size():
+    def catalog_of(size):
+        return _catalog(*(f"model-{i}" for i in range(size)))
+
+    # The floor lets tiny catalogs retire a couple of models at once.
+    assert refresh.absence_retirement_limit(catalog_of(3)) == 2
+    assert refresh.absence_retirement_limit(catalog_of(10)) == 2
+    # Above that, one fifth of the catalog per refresh.
+    assert refresh.absence_retirement_limit(catalog_of(20)) == 4
+    assert refresh.absence_retirement_limit(catalog_of(100)) == 20
+
+
+def test_absence_retirement_brake_names_the_breakdown():
+    previous = _catalog(*(f"model-{i}" for i in range(10)))
+    # At the limit the brake stays off.
+    refresh.check_absence_retirement_brake(
+        "example", previous, ["a", "b"], dropped_ids=[], swept_ids=[]
+    )
+    with pytest.raises(ValueError, match="absence-retirement limit of 2"):
+        refresh.check_absence_retirement_brake(
+            "example",
+            previous,
+            ["a", "b", "c"],
+            dropped_ids=["d"],
+            swept_ids=["e"],
+        )
+    with pytest.raises(ValueError, match="deprecated drops: 1"):
+        refresh.check_absence_retirement_brake(
+            "example",
+            previous,
+            ["a", "b", "c"],
+            dropped_ids=["d"],
+            swept_ids=[],
+        )
 
 
 def test_provider_filename_special_cases():
@@ -169,6 +212,101 @@ def test_run_provider_compacts_updater_output_for_any_provider(tmp_path, monkeyp
     contents = catalog_path.read_bytes()
     assert contents == refresh.serialize_json(updated).encode("utf-8")
     assert json.loads(contents) == updated
+
+
+def _run_google_refresh(tmp_path, monkeypatch, previous, updated, returncode=0):
+    """Run the google refresh against a fake updater process."""
+    monkeypatch.setattr(refresh, "ROOT", tmp_path)
+    data_dir = tmp_path / "src" / "llmcapa" / "data"
+    data_dir.mkdir(parents=True)
+    catalog_path = data_dir / "google.json"
+    original_bytes = refresh.serialize_json(previous).encode("utf-8")
+    catalog_path.write_bytes(original_bytes)
+    retired_path = tmp_path / "retired_models.json"
+    monkeypatch.setattr(refresh, "RETIRED_MODELS_PATH", retired_path)
+
+    class FakeProcess:
+        def wait(self, timeout=None):
+            if updated is not None:
+                catalog_path.write_text(
+                    json.dumps(updated, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            return returncode
+
+    monkeypatch.setattr(refresh, "DATA_DIR", data_dir)
+    monkeypatch.setattr(
+        refresh.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess()
+    )
+    monkeypatch.setattr(
+        refresh, "unstaged_files", lambda: {"src/llmcapa/data/google.json"}
+    )
+    monkeypatch.setattr(refresh, "restore_unstaged", lambda: None)
+    added = []
+    monkeypatch.setattr(
+        refresh.subprocess, "run", lambda args, **_kwargs: added.append(args)
+    )
+    result = refresh.run_provider(
+        "google", timeout_seconds=1, log_directory=tmp_path / "logs"
+    )
+    return result, catalog_path, retired_path, added, original_bytes
+
+
+def _complete_rows(*model_ids):
+    row = _complete_catalog()["models"][0]
+    return {
+        "models": [
+            json.loads(json.dumps({**row, "model_id": model_id}))
+            for model_id in model_ids
+        ]
+    }
+
+
+def test_run_provider_retires_models_absent_from_updater_output(tmp_path, monkeypatch):
+    previous = _complete_rows("model-1", "model-2")
+    updated = _complete_rows("model-1")
+
+    result, catalog_path, retired_path, added, _ = _run_google_refresh(
+        tmp_path, monkeypatch, previous, updated
+    )
+
+    assert result["status"] == "updated"
+    assert result["changes"]["removed"] == ["model-2"]
+    remaining = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert [row["model_id"] for row in remaining["models"]] == ["model-1"]
+    # The absence retirement lands in the same tombstone file and format
+    # as the deprecated route.
+    assert json.loads(retired_path.read_text(encoding="utf-8")) == {
+        "google": ["model-2"]
+    }
+    assert ["git", "add", "--", "scripts/retired_models.json"] in added
+
+
+def test_run_provider_failed_updater_retires_nothing(tmp_path, monkeypatch):
+    previous = _complete_rows("model-1", "model-2")
+
+    result, catalog_path, retired_path, _, original_bytes = _run_google_refresh(
+        tmp_path, monkeypatch, previous, None, returncode=1
+    )
+
+    assert result["status"] == "failed"
+    assert "updater exited with code 1" in result["reason"]
+    assert catalog_path.read_bytes() == original_bytes
+    assert not retired_path.exists()
+
+
+def test_run_provider_absence_brake_stops_a_partial_listing(tmp_path, monkeypatch):
+    previous = _complete_rows(*(f"model-{i}" for i in range(10)))
+    updated = _complete_rows(*(f"model-{i}" for i in range(4)))
+
+    result, _, retired_path, _, _ = _run_google_refresh(
+        tmp_path, monkeypatch, previous, updated
+    )
+
+    assert result["status"] == "failed"
+    assert "absence-retirement limit of 2" in result["reason"]
+    assert "deprecated drops: 0" in result["reason"]
+    assert not retired_path.exists()
 
 
 def test_run_provider_huggingface_removal_rebases_overlays(tmp_path, monkeypatch):

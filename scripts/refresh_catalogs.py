@@ -135,32 +135,64 @@ def preserve_line_endings(path: Path, original: bytes) -> None:
         path.write_bytes(normalized)
 
 
-def retain_unlisted_models(
-    previous: dict[str, Any], updated: dict[str, Any], *, checked_at: str | None = None
-) -> int:
-    """Keep old rows not returned by a refresh, visibly marking them unlisted.
-
-    Provider endpoints and docs often show only currently marketed models, not
-    historical IDs. An omitted row alone is not proof of retirement, so retain
-    its catalog data until removal is explicitly reviewed.
-    """
+def unlisted_model_ids(previous: dict[str, Any], updated: dict[str, Any]) -> list[str]:
+    """Original-case ids a catalog had before a refresh but no longer lists."""
     old = model_index(previous)
     new = model_index(updated)
-    missing = [model_id for model_id in old if model_id not in new]
-    if not missing:
-        return 0
+    return [old[key]["model_id"] for key in old if key not in new]
 
-    checked_at = checked_at or datetime.now(timezone.utc).date().isoformat()
-    rows = updated["models"]
-    for model_id in missing:
-        row = dict(old[model_id])
-        extra = row.get("extra")
-        extra = dict(extra) if isinstance(extra, dict) else {}
-        extra["not_listed_in_current_provider_refresh"] = True
-        extra["provider_refresh_checked_at"] = checked_at
-        row["extra"] = extra
-        rows.append(row)
-    return len(missing)
+
+# Retirement by absence is the one removal route with no affirmative
+# statement behind it: a deprecated flag is the provider saying so, but
+# an id missing from a fetched listing can also mean the listing itself
+# came back partial (a docs page restructured to show one family, an API
+# answering a subset). Cap how much of a catalog one refresh may retire
+# this way; compare_catalogs keeps its own total-removal brake on top.
+ABSENCE_RETIREMENT_LIMIT_FLOOR = 2
+ABSENCE_RETIREMENT_LIMIT_DIVISOR = 5
+
+
+def absence_retirement_limit(previous: dict[str, Any]) -> int:
+    """How many models one refresh may retire merely for being absent.
+
+    One fifth of the catalog, the fraction compare_catalogs already
+    treats as a suspicious deletion, with a small absolute floor so a
+    tiny catalog can still retire a couple of models in one run.
+    """
+    return max(
+        ABSENCE_RETIREMENT_LIMIT_FLOOR,
+        len(model_index(previous)) // ABSENCE_RETIREMENT_LIMIT_DIVISOR,
+    )
+
+
+def check_absence_retirement_brake(
+    provider: str,
+    previous: dict[str, Any],
+    absent_ids: list[str],
+    *,
+    dropped_ids: list[str],
+    swept_ids: list[str],
+) -> None:
+    """Stop a refresh whose listing looks partial instead of retiring en masse.
+
+    The error names every removal route so a reviewer can tell a broken
+    listing (a flood of absence retirements) apart from reviewed removals
+    (deprecated flags, gateway sweeps) before rerunning.
+    """
+    limit = absence_retirement_limit(previous)
+    if len(absent_ids) <= limit:
+        return
+    shown = ", ".join(absent_ids[:10])
+    if len(absent_ids) > 10:
+        shown += ", ..."
+    raise ValueError(
+        f"{provider}: {len(absent_ids)} of {len(model_index(previous))} "
+        f"models are absent from the refreshed catalog, over the "
+        f"absence-retirement limit of {limit}; the source listing looks "
+        f"incomplete, so no absence retirements were applied "
+        f"(absent: {shown}; deprecated drops: {len(dropped_ids)}; "
+        f"gateway sweep drops: {len(swept_ids)})"
+    )
 
 
 def drop_deprecated_models(catalog: dict[str, Any]) -> list[str]:
@@ -505,14 +537,16 @@ def validate_refreshed_catalog(
         refreshed = new.get(model_id)
         if refreshed is None:
             if previous_row.get("deprecated") is True or model_id in allowed:
-                # Deprecated rows are dropped on refresh by policy; their
-                # disappearance is the one reviewed removal. The caller
-                # passes the ids this refresh itself dropped (newly
-                # deprecated rows and gateway rows swept because their
-                # maker retired them) as allowed removals.
+                # Every legitimate removal arrives accounted for: the
+                # row was already deprecated, or the caller passes the
+                # ids this refresh itself retired (newly deprecated
+                # rows, gateway rows swept because their maker retired
+                # them, and rows absent from the refreshed listing,
+                # which policy treats as retired).
                 continue
-            # An omitted row is not evidence of retirement. Preserve the
-            # existing catalog until an explicit, reviewed removal is made.
+            # A disappearance nobody accounted for is still an error:
+            # it bypassed every refresh route above, and silently
+            # accepting it could lose a live model.
             raise ValueError(f"{model_id}: model disappeared from provider catalog")
 
         authoritative = _authoritative_capability_fields(refreshed)
@@ -908,29 +942,49 @@ def run_provider(
             )
 
         updated = load_catalog(path)
-        # The HuggingFace scrape is a complete selection by explicit
-        # cutoffs (downloads and likes): a row missing from it was
-        # deselected, not merely unlisted, so retention does not apply.
-        retained = (
-            0
-            if provider == "huggingface"
-            else retain_unlisted_models(previous, updated)
-        )
         fallbacks = preserve_known_capabilities(previous, updated)
         retired = load_retired_models(RETIRED_MODELS_PATH)
         dropped_ids = drop_deprecated_models(updated)
+        retired_key = Path(catalog_filename(provider)).stem
         retired_dirty = False
         if dropped_ids:
-            retired_key = Path(catalog_filename(provider)).stem
             retired[retired_key] = sorted(
                 set(retired.get(retired_key, [])) | set(dropped_ids)
             )
             retired_dirty = True
         swept_ids = drop_retired_gateway_models(updated, provider, retired)
+        # Policy (2026-12-20): the updater exited successfully, so its
+        # listing was fetched and parsed; a model it no longer lists is
+        # retired, not retained, and is tombstoned exactly like the
+        # deprecated route above. The brake caps absence retirements
+        # in case the listing came back partial. The HuggingFace scrape
+        # is exempt: it is a complete selection by explicit cutoffs
+        # (downloads and likes), so a row missing from it was deselected
+        # by that gate, not retired, and records no tombstone.
+        absent_ids: list[str] = []
+        if provider != "huggingface":
+            accounted = {model_id.lower() for model_id in (*dropped_ids, *swept_ids)}
+            absent_ids = [
+                model_id
+                for model_id in unlisted_model_ids(previous, updated)
+                if model_id.lower() not in accounted
+            ]
+            check_absence_retirement_brake(
+                provider,
+                previous,
+                absent_ids,
+                dropped_ids=dropped_ids,
+                swept_ids=swept_ids,
+            )
+            if absent_ids:
+                retired[retired_key] = sorted(
+                    set(retired.get(retired_key, [])) | set(absent_ids)
+                )
+                retired_dirty = True
         dropped = len(dropped_ids) + len(swept_ids)
         raw_updated = json.loads(path.read_text(encoding="utf-8"))
         saved = raw_updated
-        if retained or fallbacks or dropped:
+        if fallbacks or dropped:
             if is_hf_overlay(raw_updated):
                 source = json.loads(
                     (path.parent / "huggingface.json").read_text(encoding="utf-8")
@@ -940,18 +994,19 @@ def run_provider(
                 )
             else:
                 saved = updated
-        if relative_path in touched or retained or fallbacks or dropped:
+        if relative_path in touched or fallbacks or dropped:
             path.write_bytes(serialize_json(saved).encode("utf-8"))
-        if retained or fallbacks or dropped:
+        if fallbacks or dropped or absent_ids:
             with log_path.open("a", encoding="utf-8") as log:
                 log.write("\nRefresh safety fallbacks applied:")
                 log.write(
-                    f" retained_rows={retained}; capability_rows={fallbacks};"
+                    f" retired_unlisted_rows={len(absent_ids)};"
+                    f" capability_rows={fallbacks};"
                     f" dropped_deprecated_rows={dropped}.\n"
                 )
         preserve_line_endings(path, original_bytes)
         updated = load_catalog(path)
-        allowed_removals = set(dropped_ids) | set(swept_ids)
+        allowed_removals = set(dropped_ids) | set(swept_ids) | set(absent_ids)
         if provider == "huggingface":
             # The scrape is a complete selection from the live API by
             # the reviewed downloads/likes cutoffs, so a prior row

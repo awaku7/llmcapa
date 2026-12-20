@@ -15,7 +15,7 @@ def _script_module(name: str):
         sys.path.remove(SCRIPTS)
 
 
-def test_refresh_safety_retains_models_omitted_by_current_source():
+def test_refresh_safety_retires_models_omitted_by_current_source():
     refresh = _script_module("refresh_catalogs")
     previous = {
         "models": [
@@ -26,7 +26,13 @@ def test_refresh_safety_retains_models_omitted_by_current_source():
                 "max_output_tokens": 4096,
                 "image": {"accepts_image_input": True},
                 "extra": {"curated": True},
-            }
+            },
+            {
+                "provider": "example",
+                "model_id": "new-model",
+                "context_window": 8192,
+                "max_output_tokens": 2048,
+            },
         ]
     }
     updated = {
@@ -40,21 +46,19 @@ def test_refresh_safety_retains_models_omitted_by_current_source():
         ]
     }
 
-    retained = refresh.retain_unlisted_models(
-        previous, updated, checked_at="2026-10-24"
-    )
-
-    assert retained == 1
-    old = updated["models"][-1]
-    assert old["model_id"] == "legacy-model"
-    assert old["image"] == {"accepts_image_input": True}
-    assert old["extra"] == {
-        "curated": True,
-        "not_listed_in_current_provider_refresh": True,
-        "provider_refresh_checked_at": "2026-10-24",
-    }
-    assert previous["models"][0]["extra"] == {"curated": True}
-    refresh.validate_refreshed_catalog(previous, updated)
+    # Policy (2026-12-20): a model absent from a successfully refreshed
+    # listing is retired, not retained. The refresh accounts for the
+    # retirement as an allowed removal, and validation accepts exactly
+    # that removal while still rejecting unaccounted disappearances.
+    assert refresh.unlisted_model_ids(previous, updated) == ["legacy-model"]
+    assert [row["model_id"] for row in updated["models"]] == ["new-model"]
+    refresh.validate_refreshed_catalog(previous, updated, {"legacy-model"})
+    try:
+        refresh.validate_refreshed_catalog(previous, updated)
+    except ValueError as exc:
+        assert "disappeared" in str(exc)
+    else:
+        raise AssertionError("unaccounted disappearance must stay an error")
 
 
 def test_refresh_safety_backfills_omitted_capabilities_with_provenance():
