@@ -112,6 +112,7 @@ class Registry:
         "vercel": ["vercel-ai-gateway", "vercel-gateway", "ai-gateway"],
         # Modellix is a gateway with its own provider/name model IDs.
         "modellix": ["modellix-ai"],
+        "fal": ["fal-ai"],
         "cloudflare-workers-ai": ["cloudflare", "workers-ai"],
         "particle-ai": ["particle"],
         # mdx.MaaS exposes models through an OpenAI-compatible inference API.

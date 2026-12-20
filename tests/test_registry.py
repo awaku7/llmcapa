@@ -764,10 +764,31 @@ def test_find_by_model_id_from_registry() -> None:
 
 
 def test_new_providers_registered() -> None:
-    """sakura and huggingface providers are loaded from bundled JSON files."""
+    """New native providers are loaded from bundled JSON files."""
     p = llmcapa.providers()
     assert "sakura" in p, "sakura.json was not loaded into providers()"
     assert "huggingface" in p, "huggingface.json was not loaded into providers()"
+    assert "fal" in p, "fal.json was not loaded into providers()"
+
+
+def test_fal_model_inventory_is_queryable() -> None:
+    models = llmcapa.list_models(provider="fal")
+    assert models
+    first = models[0]
+    assert first.provider == "fal"
+    assert first.model_id
+    assert first.extra["official_source"].startswith("https://fal.ai/")
+
+
+def test_fal_provider_aliases_resolve_to_the_native_catalog() -> None:
+    models = llmcapa.list_models(provider="fal")
+    assert models
+    for alias in ("fal-ai", "fal.ai"):
+        alias_models = llmcapa.list_models(provider=alias)
+        assert [model.model_id for model in alias_models] == [
+            model.model_id for model in models
+        ]
+        assert llmcapa.get(models[0].model_id, provider=alias).provider == "fal"
 
 
 def test_new_provider_models_accessible() -> None:

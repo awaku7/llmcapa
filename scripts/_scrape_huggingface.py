@@ -2,9 +2,12 @@
 
 Usage:
     python scripts/_scrape_huggingface.py [--save] [--min-downloads N] [--min-likes N]
+    python scripts/_scrape_huggingface.py --curated-only --save
 
 The HuggingFace API uses cursor-based pagination. This script collects popular
 models across all pipeline tasks and saves them to huggingface.json.
+The curated-only mode refreshes first-party language-specialist models without
+replacing the broad popularity-based selection.
 
 Note on SSR:
     HuggingFace's web UI (huggingface.co/models) is SSR with standard URL
@@ -42,6 +45,7 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -65,6 +69,34 @@ LEGACY_MAX_OUTPUT_TOKENS_DEFAULT = 2048
 BATCH_SIZE = 500  # max per API call
 MAX_RETRIES = 5
 MAX_BACKOFF_SECONDS = 60.0
+
+# First-party native-language model repos that are useful but do not meet the
+# broad-catalog likes/downloads threshold yet. Keep this list deliberately
+# small and require each repo's publisher-declared language and license data.
+CURATED_MODEL_IDS = (
+    "elyza/ELYZA-Diffusion-Base-1.0-Dream-7B",
+    "elyza/ELYZA-Diffusion-Instruct-1.0-Dream-7B",
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-32b-a3b",
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-33b",
+    "inception42/Jais-2-70B-Chat",
+    "inception42/Jais-2-8B-Chat",
+)
+CURATED_MODEL_LANGUAGES = {
+    "elyza/ELYZA-Diffusion-Base-1.0-Dream-7B": ("en", "ja"),
+    "elyza/ELYZA-Diffusion-Instruct-1.0-Dream-7B": ("en", "ja"),
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-32b-a3b": ("en", "ja"),
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-33b": ("en", "ja"),
+    "inception42/Jais-2-70B-Chat": ("ar", "en"),
+    "inception42/Jais-2-8B-Chat": ("ar", "en"),
+}
+CURATED_TASK_OVERRIDES = {
+    "elyza/ELYZA-Diffusion-Base-1.0-Dream-7B": "text-generation",
+    "elyza/ELYZA-Diffusion-Instruct-1.0-Dream-7B": "text-generation",
+}
+CURATED_REASONING_MODEL_IDS = {
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-32b-a3b",
+    "elyza/ELYZA-Thinking-1.0-llm-jp-4-33b",
+}
 
 
 def _retry_delay(retry_after: str | None, retry_index: int) -> float:
@@ -207,6 +239,131 @@ def fetch_models(
     )
 
 
+def fetch_curated_models(model_ids: tuple[str, ...] | None = None) -> list[dict]:
+    """Fetch the small, first-party language-model set below popularity cutoffs.
+
+    The public Hub model API supplies the exact repo ID, language, license,
+    task, and model-card tags. A failed/mismatched pinned lookup aborts the
+    refresh rather than silently dropping a curated record.
+    """
+    model_ids = CURATED_MODEL_IDS if model_ids is None else model_ids
+    session = requests.Session()
+    results: list[dict] = []
+    try:
+        for model_id in model_ids:
+            url = f"{API_BASE}/{quote(model_id, safe='/')}"
+            for attempt in range(MAX_RETRIES + 1):
+                try:
+                    response = session.get(
+                        url,
+                        params={"expand": "cardData"},
+                        timeout=30,
+                    )
+                except requests.RequestException as exc:
+                    if attempt >= MAX_RETRIES:
+                        raise RuntimeError(
+                            f"HuggingFace curated model lookup failed: {model_id}"
+                        ) from exc
+                    time.sleep(_retry_delay(None, attempt))
+                    continue
+
+                if response.status_code == 200:
+                    break
+                if response.status_code in {429, 500, 502, 503, 504} and (
+                    attempt < MAX_RETRIES
+                ):
+                    time.sleep(
+                        _retry_delay(response.headers.get("Retry-After"), attempt)
+                    )
+                    continue
+                raise RuntimeError(
+                    "HuggingFace curated model lookup returned HTTP "
+                    f"{response.status_code}: {model_id}"
+                )
+
+            try:
+                record = response.json()
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"HuggingFace returned invalid JSON for curated model: {model_id}"
+                ) from exc
+            if not isinstance(record, dict) or record.get("id") != model_id:
+                raise RuntimeError(
+                    f"HuggingFace returned a mismatched curated model ID: {model_id}"
+                )
+            if record.get("private") is True:
+                raise RuntimeError(f"Curated HuggingFace model is no longer public: {model_id}")
+
+            card = record.get("cardData")
+            card = card if isinstance(card, dict) else {}
+            language_values = card.get("language")
+            if not isinstance(language_values, list):
+                language_values = []
+            languages = {value for value in language_values if isinstance(value, str)}
+            expected_languages = set(CURATED_MODEL_LANGUAGES.get(model_id, ()))
+            if not expected_languages or not expected_languages.issubset(languages):
+                raise RuntimeError(
+                    f"Curated model language metadata changed or is missing: {model_id}"
+                )
+
+            tags = record.get("tags")
+            tags = [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+            for language in sorted(languages):
+                if language not in tags:
+                    tags.append(language)
+            license_name = card.get("license")
+            if isinstance(license_name, str) and license_name:
+                license_tag = f"license:{license_name}"
+                if license_tag not in tags:
+                    tags.append(license_tag)
+            record["tags"] = tags
+
+            pipeline_tag = card.get("pipeline_tag") or record.get("pipeline_tag")
+            pipeline_tag = pipeline_tag or CURATED_TASK_OVERRIDES.get(model_id)
+            if not isinstance(pipeline_tag, str) or not pipeline_tag:
+                raise RuntimeError(
+                    f"Curated model has no source-backed text-generation task: {model_id}"
+                )
+            record["pipeline_tag"] = pipeline_tag
+            record["_llmcapa_language_tags"] = sorted(languages)
+            record["_llmcapa_curated_native_model"] = True
+            results.append(record)
+    finally:
+        session.close()
+    return results
+
+
+def merge_curated_models(popular: list[dict], curated: list[dict]) -> list[dict]:
+    """Union curated first-party repos into the popular selection by exact ID."""
+    rows_by_id: dict[str, dict] = {}
+    order: list[str] = []
+    for row in popular:
+        model_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        key = model_id.casefold()
+        if key not in rows_by_id:
+            rows_by_id[key] = dict(row)
+            order.append(key)
+
+    for row in curated:
+        model_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        key = model_id.casefold()
+        if key not in rows_by_id:
+            rows_by_id[key] = dict(row)
+            order.append(key)
+            continue
+        merged = dict(rows_by_id[key])
+        existing_tags = merged.get("tags") if isinstance(merged.get("tags"), list) else []
+        curated_tags = row.get("tags") if isinstance(row.get("tags"), list) else []
+        merged.update(row)
+        merged["tags"] = list(dict.fromkeys([*existing_tags, *curated_tags]))
+        rows_by_id[key] = merged
+    return [rows_by_id[key] for key in order]
+
+
 def convert_to_catalog_format(raw_models: list) -> list:
     """Convert HF API response to our catalog format."""
     results = []
@@ -222,6 +379,21 @@ def convert_to_catalog_format(raw_models: list) -> list:
         metadata.update(str(tag).lower() for tag in (m.get("tags") or []))
         input_mods, output_mods = _modalities_for_metadata(metadata)
         supports_vision = "image" in input_mods
+        extra = {"huggingface_tags": list(m.get("tags") or [])}
+        language_tags = m.get("_llmcapa_language_tags")
+        if isinstance(language_tags, list) and language_tags:
+            extra.update(
+                {
+                    "language_tags": list(language_tags),
+                    "curated_native_language_model": True,
+                    "model_card_url": f"https://huggingface.co/{model_id}",
+                }
+            )
+            extra["publisher"] = model_id.split("/", 1)[0]
+            card = m.get("cardData")
+            base_model = card.get("base_model") if isinstance(card, dict) else None
+            if isinstance(base_model, (str, list)):
+                extra["base_model"] = base_model
 
         entry = {
             "provider": "huggingface",
@@ -249,8 +421,11 @@ def convert_to_catalog_format(raw_models: list) -> list:
                 ),
                 "unknown",
             ),
-            "extra": {"huggingface_tags": list(m.get("tags") or [])},
+            "extra": extra,
         }
+        if model_id in CURATED_REASONING_MODEL_IDS:
+            entry["supports_reasoning"] = True
+            entry["extra"]["reasoning_evidence"] = "publisher model-card tag: reasoning"
         results.append(entry)
 
     return results
@@ -526,6 +701,7 @@ def rebase_overlay_files(data_dir: Path, source: dict) -> list[str]:
 
 def main():
     save = "--save" in sys.argv
+    curated_only = "--curated-only" in sys.argv
     min_downloads = DEFAULT_MIN_DOWNLOADS
     min_likes = DEFAULT_MIN_LIKES
 
@@ -541,11 +717,18 @@ def main():
             except ValueError:
                 pass
 
-    print(
-        "Fetching HuggingFace models (all pipeline tasks, "
-        f"min_downloads={min_downloads}, min_likes={min_likes})..."
-    )
-    raw = fetch_models(min_downloads, min_likes=min_likes)
+    if curated_only:
+        print("Fetching only the curated first-party native-language models...")
+        raw = fetch_curated_models()
+    else:
+        print(
+            "Fetching HuggingFace models (all pipeline tasks, "
+            f"min_downloads={min_downloads}, min_likes={min_likes})..."
+        )
+        raw = merge_curated_models(
+            fetch_models(min_downloads, min_likes=min_likes),
+            fetch_curated_models(),
+        )
     print(f"\nTotal raw models fetched: {len(raw)}")
 
     catalog = convert_to_catalog_format(raw)
@@ -577,13 +760,25 @@ def main():
                 previous_data.get("models"), list
             ):
                 previous = previous_data["models"]
-        output["models"] = preserve_curated_metadata(unique, previous)
+        if curated_only:
+            curated_ids = {model_id.casefold() for model_id in CURATED_MODEL_IDS}
+            retained = [
+                row
+                for row in previous
+                if str(row.get("model_id", "")).casefold() not in curated_ids
+            ]
+            current = [*retained, *unique]
+        else:
+            current = unique
+        output["models"] = preserve_curated_metadata(current, previous)
         register_new_tags(output["models"])
         output["models"] = [
             encode_huggingface_tags(record) for record in output["models"]
         ]
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(output, f, ensure_ascii=False, indent=2)
+        out_path.write_text(
+            json.dumps(output, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
         print(f"Saved {len(output['models'])} models to {out_path}")
         for name in rebase_overlay_files(out_path.parent, output):
             print(f"Rebased overlay catalog: {name}")

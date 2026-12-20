@@ -95,6 +95,7 @@ def test_vllm_refresh_uses_the_bundled_huggingface_snapshot():
 def test_newly_supported_catalogs_have_individual_update_scripts():
     dispatcher = _dispatcher()
     expected = {
+        "fal": "_update_fal.py",
         "laya": "_update_laya.py",
         "liquid": "_update_liquid.py",
         "modellix": "_update_modellix.py",

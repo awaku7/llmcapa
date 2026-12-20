@@ -45,6 +45,7 @@ PROVIDER_SCRIPTS = {
     "deepseek": "_update_deepseek.py",
     "deepinfra": "_update_deepinfra.py",
     "fireworks": "provider_updates/fireworks.py",
+    "fal": "_update_fal.py",
     "foundry-local": "_update_foundry_local.py",
     "google": "_update_google.py",
     "groq": "provider_updates/groq.py",
