@@ -90,6 +90,18 @@ def test_page_entries_cover_exactly_the_models_the_api_omits() -> None:
     assert [e["model_id"] for e in entries] == ["mercury-voice", "mercury-edit-2"]
 
 
+def test_page_entry_handles_decides_documented_json_format() -> None:
+    # Mercury Decide's roster formats are "Text / JSON / Image": JSON
+    # is a documented format but not an input modality, so the page
+    # fallback must not abort on it when the API omits the model.
+    entries = _update_inception.build_page_entries(
+        _roster(), API_IDS - {"mercury-decide"}, "2026-12-20"
+    )
+    decide = next(e for e in entries if e["model_id"] == "mercury-decide")
+    assert decide["input_modalities"] == ["text", "image"]
+    assert decide["supports_vision"] is True
+
+
 def test_generated_edit_2_record_matches_the_catalog() -> None:
     entries = _update_inception.build_page_entries(_roster(), API_IDS, "2026-12-19")
     generated = next(e for e in entries if e["model_id"] == "mercury-edit-2")

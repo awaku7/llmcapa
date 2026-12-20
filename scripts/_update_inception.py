@@ -327,6 +327,12 @@ _FORMAT_MODALITIES = {
     "video": "video",
 }
 
+# Documented formats that are not input modalities: the models page
+# lists JSON among Mercury Decide's formats, but JSON names the shape
+# of the input rather than a modality — the API states the same
+# model's input modalities as text and image.
+_NON_MODALITY_FORMATS = {"json"}
+
 
 def _segment_key(label: str) -> str:
     if label.isupper():
@@ -352,7 +358,10 @@ def _page_entry(
     features = {str(f) for f in row["features"]}
     input_modalities: list[str] = []
     for fmt in row["formats"]:
-        modality = _FORMAT_MODALITIES.get(str(fmt).lower())
+        fmt_key = str(fmt).lower()
+        if fmt_key in _NON_MODALITY_FORMATS:
+            continue
+        modality = _FORMAT_MODALITIES.get(fmt_key)
         if modality is None:
             raise ValueError(f"models page: unmapped format {fmt!r} for {model_id}")
         input_modalities.append(modality)
