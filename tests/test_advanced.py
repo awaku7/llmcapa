@@ -802,7 +802,10 @@ def test_catalog_profile_refs_are_valid_and_expand_via_public_api():
                 if type(value) is int:
                     assert 0 <= value < len(table), (entry.name, field, value)
                     checked += 1
-    assert checked > 1900
+    # Provider refreshes retire models and may change their metadata; keep a
+    # broad floor so this checks real profile coverage without pinning a stale
+    # pre-refresh model count.
+    assert checked > 1800
 
     document = llmcapa.get("nova-2-lite-v1", provider="amazon").document
     assert document is not None and document.accepts_file is True
@@ -1011,13 +1014,14 @@ def test_openrouter_cache(tmp_path, monkeypatch):
     count2 = reg.fetch_openrouter(cache_ttl=3600)
     assert count2 == 1
 
-    # Verify that Registry initialization automatically loads the cache file if it exists
+    # Registry startup uses the bundled snapshot; the on-disk fetch cache is
+    # only consumed by an explicit fetch_openrouter() call.
     reg3 = llmcapa.Registry()
-    # Trigger ensure_loaded
     reg3.providers()
-    # Since we modified the cache file to only have 1 model, only that model should be registered from OpenRouter
-    # (along with other bundled models)
-    assert reg3.get("x-ai/grok-build-0.1") is not None
+    assert (
+        reg3.get("google/gemini-3.1-pro-preview", provider="openrouter").provider
+        == "openrouter"
+    )
 
 
 def test_structured_output_capabilities_are_independent_and_nullable():

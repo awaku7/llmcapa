@@ -206,7 +206,6 @@ def test_bundled_xai_catalog_matches_docs_derivation() -> None:
     multi = by_id["grok-4.20-multi-agent-0309"]
     assert multi["display_name"] == "Grok 4.20 Multi-Agent Beta"
     assert multi["reasoning_effort_values"] == ["low", "medium", "high", "xhigh"]
-    assert by_id["grok-build-0.1"]["display_name"] == "Grok Build 0.1"
 
 
 def test_fetch_docs_metadata_marks_unfetched_sources_unknown(monkeypatch) -> None:

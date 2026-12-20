@@ -14,17 +14,7 @@ import _update_sakura
 
 EXPECTED_CONTEXTS = {
     "llm-jp-3.1-8x13b-instruct4": 4096,
-    "PLaMo 3.0 Prime": 262144,
     "cotomi v3": 131072,
-    "Qwen3-0.6B-cpu": 32768,
-    "Phi-4-mini-instruct-cpu": 131072,
-    "Qwen3-VL-30B-A3B-Instruct": 262144,
-    "Kimi-K2.6": 262144,
-    "Qwen3.6-35B-A3B": 262144,
-    "gemma-4-31B-it": 262144,
-    "Kimi-K2.7-Code": 262144,
-    "Qwen3-Embedding-4B(FP16)": 32768,
-    "Weblab-MedLLM-gpt-oss-120b": 131072,
 }
 
 

@@ -80057,6 +80057,23 @@ HUGGINGFACE_TAGS: tuple[str, ...] = (
     "xmn",
     "xmr",
     "xsd",
+    "agent-swarm",
+    "arxiv:2609.19969",
+    "base_model:finetune:meta-models/Muse-Glimmer-1.5-30B",
+    "base_model:merge:Qwen/Qwen2.5-72B-Instruct",
+    "base_model:meta-models/Muse-Glimmer-1.5-30B",
+    "base_model:mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "base_model:quantized:meta-models/Muse-Glimmer-1.5-30B",
+    "base_model:quantized:mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "dataset:HuggingFaceSwarms/FineSwarms-Math",
+    "iq1-m",
+    "meta-models",
+    "mistral5",
+    "muse-glimmer-1.5",
+    "nemotron-labs-cascade-3",
+    "relic",
+    "smolswarm",
+    "y2k",
 )
 
 _HUGGINGFACE_TAG_IDS: dict[str, int] = {

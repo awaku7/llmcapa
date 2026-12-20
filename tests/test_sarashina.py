@@ -30,9 +30,7 @@ CURRENT_MODELS = {
 def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert "sarashina" in llmcapa.providers()
     models = llmcapa.list_models(provider="sarashina")
-    assert {model.model_id for model in models} == CURRENT_MODELS | {
-        "sarashina3-translate",
-    }
+    assert {model.model_id for model in models} == CURRENT_MODELS
     assert all(model.provider == "sarashina" for model in models)
     assert all(
         model.pricing
@@ -117,12 +115,12 @@ def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
     assert asr.extra["max_duration_seconds"] == 60.0
     assert asr.extra["response_format_values"] == ["json", "text", "verbose_json"]
 
-    legacy_translate = llmcapa.get("sarashina3-translate", provider="sarashina")
-    assert legacy_translate.supports_chat_completion is False
-    assert legacy_translate.supports_streaming is False
-    assert legacy_translate.extra["input_limit"] == 5_000
-    assert legacy_translate.extra["source_language_values"] == ["ja", "en"]
-    assert legacy_translate.extra["requests_per_minute"] == 30
+    translate = llmcapa.get("sarashina3.2-translate", provider="sarashina")
+    assert translate.supports_chat_completion is False
+    assert translate.supports_streaming is False
+    assert translate.extra["input_limit"] == 5_000
+    assert translate.extra["source_language_values"] == ["ja", "en"]
+    assert translate.extra["requests_per_minute"] == 60
 
 
 def test_sarashina_discontinued_mini_is_not_in_catalog() -> None:
@@ -219,7 +217,7 @@ sarashina3-nano 60
 sarashina3-guard 6
 sarashina3-embedding 60
 sarashina3-rerank 60
-sarashina3.2-translate 30
+sarashina3.2-translate 60
 sarashina3.2-tts 6
 sarashina3.2-asr 30
 本制限は1秒ごとのリクエスト数ではなく、60秒間の累計リクエスト数に基づいて判定されます。
@@ -271,6 +269,7 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
 
     translate = models["sarashina3.2-translate"]
     assert translate["extra"]["input_limit"] == 5_000
+    assert translate["extra"]["requests_per_minute"] == 60
     assert translate["extra"]["model_parameter_required"] is False
     assert translate["extra"]["same_source_and_target_language_allowed"] is False
 
@@ -555,7 +554,7 @@ def test_sarashina_provider_updater_is_registered() -> None:
 
 
 def test_sarashina_translate_keeps_character_limit_and_zero_jpy_pricing() -> None:
-    translate = llmcapa.get("sarashina3-translate", provider="sarashina")
+    translate = llmcapa.get("sarashina3.2-translate", provider="sarashina")
     assert translate.context_window == 0
     assert translate.pricing == {
         "input_per_1m": 0.0,

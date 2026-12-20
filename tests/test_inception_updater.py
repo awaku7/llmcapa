@@ -103,14 +103,15 @@ def test_page_entry_handles_decides_documented_json_format() -> None:
 
 
 def test_generated_edit_2_record_matches_the_catalog() -> None:
-    entries = _update_inception.build_page_entries(_roster(), API_IDS, "2026-12-19")
-    generated = next(e for e in entries if e["model_id"] == "mercury-edit-2")
     catalog = json.loads(
         (ROOT / "src" / "llmcapa" / "data" / "inception.json").read_text(
             encoding="utf-8"
         )
     )
     current = next(m for m in catalog["models"] if m["model_id"] == "mercury-edit-2")
+    checked_at = current["extra"]["official_source_checked_at"]
+    entries = _update_inception.build_page_entries(_roster(), API_IDS, checked_at)
+    generated = next(e for e in entries if e["model_id"] == "mercury-edit-2")
     assert generated == current
 
 

@@ -708,7 +708,8 @@ def test_google_gemini_provider_alias_and_strict_scope(monkeypatch) -> None:
             llmcapa.get(model_id, provider=provider)
 
     assert (
-        llmcapa.get("gemini-2.5-flash", provider="openrouter").provider == "openrouter"
+        llmcapa.get("google/gemini-2.5-flash-lite", provider="openrouter").provider
+        == "openrouter"
     )
 
     via_alias = llmcapa.list_models(provider="gemini")
@@ -771,9 +772,10 @@ def test_new_providers_registered() -> None:
 
 def test_new_provider_models_accessible() -> None:
     """A model from the current Sakura catalog is accessible via get()."""
-    sakura = llmcapa.get("Weblab-MedLLM-gpt-oss-120b", provider="sakura")
+    sakura_model_id = "パブリックプレビューモデル Weblab-MedLLM-gpt-oss-120b"
+    sakura = llmcapa.get(sakura_model_id, provider="sakura")
     assert sakura.provider == "sakura"
-    assert sakura.model_id == "Weblab-MedLLM-gpt-oss-120b"
+    assert sakura.model_id == sakura_model_id
 
     # The Hugging Face catalog now includes the newly published diffusion LLM.
     # Context length is not returned by the HF models API, so unknown (0) is valid.
@@ -840,9 +842,10 @@ def test_data_from_bundled_json_not_hardcoded() -> None:
     sakura_models = reg.list_models(provider="sakura")
     assert len(sakura_models) > 0
     # Check a model that is actually present in the current Sakura snapshot.
+    current_sakura_model = "パブリックプレビューモデル Weblab-MedLLM-gpt-oss-120b"
     assert any(
-        m.model_id == "Weblab-MedLLM-gpt-oss-120b" for m in sakura_models
-    ), "Weblab-MedLLM-gpt-oss-120b should be in sakura models"
+        m.model_id == current_sakura_model for m in sakura_models
+    ), f"{current_sakura_model} should be in sakura models"
 
     hf_models = reg.list_models(provider="huggingface")
     assert len(hf_models) > 1  # now contains real models from HF API

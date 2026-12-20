@@ -456,5 +456,7 @@ def test_bundled_cloudflare_preserves_documented_capability_badges():
         assert by_id[model_id]["supports_vision"] is True
         assert "Vision" in by_id[model_id]["extra"]["cloudflare_tags"]
         assert "image" in by_id[model_id]["input_modalities"]
-    assert sum(bool(row["supports_function_calling"]) for row in records) >= 22
+    # The refreshed official listing retired several previously listed models;
+    # surviving models must retain their source-documented badges.
+    assert sum(bool(row["supports_function_calling"]) for row in records) >= 16
     assert sum(bool(row["supports_vision"]) for row in records) >= 16
