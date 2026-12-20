@@ -8,7 +8,10 @@ roster response captured 2026-12-20.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+
+import pytest
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 UPDATER_SPEC = importlib.util.spec_from_file_location(
@@ -174,3 +177,80 @@ def test_add_decision_models_merges_only_missing(monkeypatch) -> None:
 def test_the_hand_written_decision_route_list_is_gone() -> None:
     assert not hasattr(updater, "DECISION_ROUTES")
     assert not hasattr(updater, "build_decision_routes")
+
+
+def test_the_retention_of_missing_curated_routes_is_gone() -> None:
+    assert not hasattr(updater, "retain_missing_curated_decision_routes")
+    assert hasattr(updater, "retire_missing_curated_decision_routes")
+
+
+CLEF_PREVIOUS = {
+    "provider": "openrouter",
+    "model_id": "cloudflare/clef",
+    "display_name": "Cloudflare: Clef",
+    "deprecated": False,
+    "decision": {"decision": True},
+    "aliases": [],
+    "extra": {"source": "https://openrouter.ai/api/v1/models"},
+}
+
+
+def _seed_previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    out = tmp_path / "openrouter.json"
+    previous = {
+        "models": [
+            dict(CLEF_PREVIOUS),
+            {"model_id": "typesafe/jev-1.13", "deprecated": False, "extra": {}},
+        ]
+    }
+    out.write_text(json.dumps(previous), encoding="utf-8")
+    monkeypatch.setattr(updater, "OUT", out)
+    monkeypatch.setattr(updater, "INSTALLED", out)
+    monkeypatch.setattr(updater, "fetch_models", lambda: [dict(CHAT_MODEL)])
+    monkeypatch.setattr(updater, "fetch_frontend_models", list)
+    return out
+
+
+def test_refresh_retires_curated_route_absent_from_every_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _seed_previous(tmp_path, monkeypatch)
+    monkeypatch.setattr(updater, "fetch_decision_models", lambda: [dict(JEV_113)])
+
+    updater.main()
+
+    catalog = json.loads(out.read_text(encoding="utf-8"))
+    by_id = {row["model_id"]: row for row in catalog["models"]}
+    # Absent from the API, the frontend list, and the Decisions roster:
+    # retired (carried marked deprecated for the refresh pipeline to
+    # drop and tombstone), not retained as a live route.
+    assert by_id["cloudflare/clef"]["deprecated"] is True
+    assert (
+        by_id["cloudflare/clef"]["extra"]["not_listed_in_current_provider_refresh"]
+        is True
+    )
+    # Still on the roster: refreshed as a live record.
+    assert by_id["typesafe/jev-1.13"]["deprecated"] is False
+    assert by_id["typesafe/jev-1.13"]["decision"]["question_kinds"] == [
+        "choice",
+        "score",
+        "noul",
+    ]
+
+
+def test_refresh_failure_retires_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _seed_previous(tmp_path, monkeypatch)
+    before = out.read_bytes()
+
+    def failing_roster() -> list[dict]:
+        raise RuntimeError("decisions roster fetch failed")
+
+    monkeypatch.setattr(updater, "fetch_decision_models", failing_roster)
+
+    with pytest.raises(RuntimeError, match="decisions roster fetch failed"):
+        updater.main()
+    # The refresh stopped before any write: the previously cataloged
+    # route was not retired on the basis of a failed fetch.
+    assert out.read_bytes() == before

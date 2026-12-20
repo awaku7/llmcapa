@@ -336,22 +336,10 @@ OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
         "upstream_endpoint": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clef-flash",
         "calibrated_confidence": True,
     },
-    "inception/mercury-decide": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "systemone-compatible",
-        "upstream_endpoint_path": "/v1/systemone",
-        "calibrated_confidence": True,
-    },
     "jaredpalmer/kev-4b": {
         "question_kinds": ["noul", "choice", "score"],
         "upstream_protocol": "typesafe-systemone-compatible",
         "upstream_endpoint_path": "/v1/systemone",
-        "calibrated_confidence": True,
-    },
-    "liquid/d1": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "typesafe-systemone-compatible",
-        "upstream_endpoint": "https://api.liquid.ai/decisions/v1/systemone",
         "calibrated_confidence": True,
     },
     "openai/gpt-6-luna-decisions": {
@@ -366,13 +354,6 @@ OPENROUTER_DECISION_MODEL_META: dict[str, dict[str, Any]] = {
         ],
         "upstream_protocol": "openai-decisions-v1",
         "upstream_endpoint": "https://api.openai.com/v1/decisions",
-    },
-    "perplexity/pplx-decider-v1.1-27b": {
-        "question_kinds": ["noul", "choice", "score"],
-        "upstream_protocol": "perplexity-decisions-v1",
-        "upstream_endpoint": "https://api.perplexity.ai/v1/decisions",
-        "systemone_schema_compatible": True,
-        "typesafe_sdk_compatibility": "not-documented",
     },
     "respan/span-01": {
         "question_kinds": ["noul"],
@@ -1054,18 +1035,22 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
     return merged
 
 
-def retain_missing_curated_decision_routes(
+def retire_missing_curated_decision_routes(
     models: list[dict],
     previous_by_id: dict[str, dict],
     *,
     checked_at: str | None = None,
 ) -> list[dict]:
-    """Keep curated decision routes when a refresh omits them from the API.
+    """Retire curated decision routes the refresh no longer lists.
 
-    OpenRouter's model listing can stop returning a route while its separately
-    documented Decisions API metadata remains useful for compatibility. Retain
-    only previously cataloged routes with explicit decision metadata, and mark
-    them as absent from this refresh rather than inventing new model records.
+    Policy (2026-12-20): a model absent from a successfully fetched
+    official listing is retired, not retained. This runs only after the
+    Decisions roster was fetched -- add_decision_models() raises when
+    that fetch fails -- so absence here is the provider's current
+    offering, not a fetch gap. The previous record is carried one last
+    time marked deprecated, so the refresh pipeline drops it and
+    records the tombstone in scripts/retired_models.json; a route
+    already marked deprecated is not carried again.
     """
     checked_at = checked_at or datetime.now(timezone.utc).date().isoformat()
     current_ids = {str(model.get("model_id", "")) for model in models}
@@ -1075,12 +1060,15 @@ def retain_missing_curated_decision_routes(
         previous = previous_by_id.get(model_id)
         if not previous or not isinstance(previous.get("decision"), dict):
             continue
-        retained = dict(previous)
-        extra = dict(retained.get("extra") or {})
+        if previous.get("deprecated") is True:
+            continue
+        retired = dict(previous)
+        retired["deprecated"] = True
+        extra = dict(retired.get("extra") or {})
         extra["not_listed_in_current_provider_refresh"] = True
         extra["provider_refresh_checked_at"] = checked_at
-        retained["extra"] = extra
-        models.append(retained)
+        retired["extra"] = extra
+        models.append(retired)
         current_ids.add(model_id)
     return models
 
@@ -1101,7 +1089,7 @@ def main() -> None:
     # append synthetic ~latest aliases (not in API)
     models.extend(build_latest_aliases())
     models = dedupe(models)
-    models = retain_missing_curated_decision_routes(models, previous_by_id)
+    models = retire_missing_curated_decision_routes(models, previous_by_id)
     models = [
         preserve_openrouter_metadata(model, previous_by_id.get(model.get("model_id")))
         for model in models

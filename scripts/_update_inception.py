@@ -445,54 +445,36 @@ def build_page_entries(
     return entries
 
 
-def ensure_page_models_preserved(
-    roster_ids: list[str], old_by_id: dict[str, dict[str, object]]
-) -> None:
-    """Fail if a page-derived record vanished from the official roster.
-
-    Page-derived models have no API listing to fall back on: if the roster
-    stops naming one, that is either a page restructure or a retirement, and
-    neither may silently rewrite the catalog.  (API-listed models are handled
-    by retain_unlisted_models instead; absence there is not proof of
-    retirement.)
-    """
-    roster = set(roster_ids)
-    missing = sorted(
-        model_id
-        for model_id, record in old_by_id.items()
-        if (record.get("extra") or {}).get("official_spec_refresh")
-        == "documented_official_page"
-        and model_id not in roster
-    )
-    if missing:
-        raise RuntimeError(
-            "official models page no longer lists page-derived models: "
-            + ", ".join(missing)
-        )
-
-
-def retain_unlisted_models(
+def retire_unlisted_models(
     rows: list[dict[str, object]],
     old_by_id: dict[str, dict[str, object]],
     *,
     checked_at: str,
 ) -> list[dict[str, object]]:
-    """Keep API-omitted records without treating omission as retirement.
+    """Retire records absent from both the API and the models page.
 
-    The models API is a current listing, not a deprecation feed. Preserve the
-    last known record and flag it as unlisted; only explicit provider metadata
-    should change its deprecated status.
+    Policy (2026-12-20): once the official API and the models page have
+    been fetched and parsed successfully, a model listed by neither is
+    retired, not retained. Fetch and parse failures raise before this
+    runs, so absence here is the provider's current offering, not a
+    fetch gap. The previous record is carried one last time marked
+    deprecated, so the refresh pipeline drops it and records the
+    tombstone in scripts/retired_models.json; a record already marked
+    deprecated is not carried again.
     """
     official_ids = {str(row["model_id"]) for row in rows}
     for model_id, previous in old_by_id.items():
         if model_id in official_ids:
             continue
-        retained = dict(previous)
-        extra = dict(retained.get("extra") or {})
+        if previous.get("deprecated") is True:
+            continue
+        retired = dict(previous)
+        retired["deprecated"] = True
+        extra = dict(retired.get("extra") or {})
         extra["not_listed_in_current_provider_api"] = True
         extra["provider_api_checked_at"] = checked_at
-        retained["extra"] = extra
-        rows.append(retained)
+        retired["extra"] = extra
+        rows.append(retired)
     return rows
 
 
@@ -503,7 +485,6 @@ def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
     old_by_id = {str(row.get("model_id")): row for row in old.get("models", [])}
 
     roster = parse_models_page(str(_fetch(MODELS_SOURCE + ".md")))
-    ensure_page_models_preserved([str(r["model_id"]) for r in roster], old_by_id)
 
     efforts_page = str(_fetch(REASONING_EFFORTS_SOURCE + ".md"))
     reasoning_efforts = parse_reasoning_efforts(efforts_page)
@@ -520,8 +501,8 @@ def update_catalog(*, dry_run: bool = False) -> dict[str, int]:
     ]
     api_ids = {str(record["id"]) for record in records if record.get("id")}
     rows.extend(build_page_entries(roster, api_ids, today, reasoning_efforts))
-    # Omission from a current-listing endpoint is not proof of retirement.
-    retain_unlisted_models(rows, old_by_id, checked_at=today)
+    # Absence from both fetched sources is retirement (policy 2026-12-20).
+    retire_unlisted_models(rows, old_by_id, checked_at=today)
 
     rows.sort(key=lambda row: str(row["model_id"]).lower())
     summary = {

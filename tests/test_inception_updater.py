@@ -147,19 +147,153 @@ def test_a_new_roster_model_is_generated_automatically() -> None:
     assert "context_windows" not in edit_3["extra"]
 
 
-def test_ensure_page_models_preserved() -> None:
+def test_retire_unlisted_models_marks_absent_records_deprecated() -> None:
     old_by_id = {
         "mercury-edit-2": {
             "model_id": "mercury-edit-2",
+            "deprecated": False,
             "extra": {"official_spec_refresh": "documented_official_page"},
         },
         "mercury-2": {
             "model_id": "mercury-2",
+            "deprecated": False,
             "extra": {"official_spec_refresh": "parsed_official_api"},
         },
+        "mercury-legacy": {
+            "model_id": "mercury-legacy",
+            "deprecated": True,
+            "extra": {},
+        },
     }
-    # The page-derived record is still listed: no error.  The API-derived
-    # record is not guarded here even though it is absent from the roster.
-    _update_inception.ensure_page_models_preserved(["mercury-edit-2"], old_by_id)
-    with pytest.raises(RuntimeError, match="mercury-edit-2"):
-        _update_inception.ensure_page_models_preserved(["mercury-3"], old_by_id)
+    rows = [{"model_id": "mercury-3", "deprecated": False}]
+
+    retired = _update_inception.retire_unlisted_models(
+        rows, old_by_id, checked_at="2026-12-20"
+    )
+
+    by_id = {row["model_id"]: row for row in retired}
+    # Absent from both sources: carried one last time, marked deprecated.
+    for model_id in ("mercury-edit-2", "mercury-2"):
+        assert by_id[model_id]["deprecated"] is True
+        assert by_id[model_id]["extra"]["not_listed_in_current_provider_api"] is True
+        assert by_id[model_id]["extra"]["provider_api_checked_at"] == "2026-12-20"
+    # Already deprecated: not carried again.
+    assert "mercury-legacy" not in by_id
+    # Listed records are untouched.
+    assert by_id["mercury-3"]["deprecated"] is False
+
+
+EFFORTS_PAGE = """# Reasoning Efforts
+
+It applies to `mercury-3` on the chat completions endpoint and accepts
+the following values.
+
+| `low` | Low |
+"""
+
+API_PAYLOAD = {
+    "data": [
+        {
+            "id": "mercury-3",
+            "name": "Mercury 3",
+            "context_length": 1000000,
+            "max_output_length": 131072,
+            "input_modalities": ["text"],
+            "output_modalities": ["text"],
+            "supported_features": ["tools", "structured_outputs"],
+            "pricing": {
+                "prompt": 0.0000001,
+                "completion": 0.00000035,
+                "input_cache_reads": 0.00000001,
+            },
+        },
+        {
+            # Mercury Decide is API-listed (it is not a page-only model),
+            # so the page entry builder never has to map its formats.
+            "id": "mercury-decide",
+            "name": "Mercury Decide",
+            "context_length": 0,
+            "max_output_length": 0,
+            "input_modalities": ["text", "image"],
+            "output_modalities": ["text"],
+            "supported_features": [],
+            "pricing": {"prompt": 0.00000002, "completion": 0.0},
+        },
+    ]
+}
+
+
+def _fake_fetch(url: str, *, json_response: bool = False) -> object:
+    if url == _update_inception.MODELS_SOURCE + ".md":
+        return MODELS_PAGE
+    if url == _update_inception.REASONING_EFFORTS_SOURCE + ".md":
+        return EFFORTS_PAGE
+    if url == _update_inception.API_SOURCE:
+        return API_PAYLOAD
+    raise AssertionError(f"unexpected fetch: {url}")
+
+
+def _seed_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    data = tmp_path / "inception.json"
+    previous = {
+        "models": [
+            {"model_id": "mercury-edit-2", "deprecated": False, "extra": {}},
+            {"model_id": "mercury-legacy", "deprecated": False, "extra": {}},
+        ]
+    }
+    data.write_text(json.dumps(previous), encoding="utf-8")
+    monkeypatch.setattr(_update_inception, "DATA", data)
+    return data
+
+
+def test_update_catalog_retires_models_absent_from_api_and_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _seed_catalog(tmp_path, monkeypatch)
+    monkeypatch.setattr(_update_inception, "_fetch", _fake_fetch)
+
+    _update_inception.update_catalog()
+
+    catalog = json.loads(data.read_text(encoding="utf-8"))
+    by_id = {row["model_id"]: row for row in catalog["models"]}
+    # Still listed (page roster): regenerated, not deprecated.
+    assert by_id["mercury-edit-2"]["deprecated"] is False
+    # Absent from the API and the roster alike: retired, marked deprecated
+    # so the refresh pipeline drops it and records the tombstone.
+    assert by_id["mercury-legacy"]["deprecated"] is True
+    assert (
+        by_id["mercury-legacy"]["extra"]["not_listed_in_current_provider_api"] is True
+    )
+
+
+def test_update_catalog_fetch_failure_retires_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _seed_catalog(tmp_path, monkeypatch)
+    before = data.read_bytes()
+
+    def failing_fetch(url: str, *, json_response: bool = False) -> object:
+        raise OSError("network down")
+
+    monkeypatch.setattr(_update_inception, "_fetch", failing_fetch)
+    with pytest.raises(OSError):
+        _update_inception.update_catalog()
+    # The catalog is left exactly as it was: no retirement was recorded.
+    assert data.read_bytes() == before
+
+
+def test_update_catalog_unparseable_roster_retires_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _seed_catalog(tmp_path, monkeypatch)
+    before = data.read_bytes()
+
+    def garbled_fetch(url: str, *, json_response: bool = False) -> object:
+        if url == _update_inception.MODELS_SOURCE + ".md":
+            return "# Models\n\nNo table here.\n"
+        return _fake_fetch(url, json_response=json_response)
+
+    monkeypatch.setattr(_update_inception, "_fetch", garbled_fetch)
+    with pytest.raises(ValueError):
+        _update_inception.update_catalog()
+    assert data.read_bytes() == before

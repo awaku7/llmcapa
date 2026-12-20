@@ -255,7 +255,11 @@ def test_inception_reasoning_efforts_parse_fails_closed() -> None:
         _update_inception.parse_reasoning_efforts("# Reasoning Efforts\n")
 
 
-def test_inception_api_omission_does_not_mark_model_deprecated() -> None:
+def test_inception_absence_from_api_and_roster_marks_model_deprecated() -> None:
+    # Policy (2026-12-20): once the official API and models page have been
+    # fetched and parsed, a model listed by neither is retired. The record
+    # is carried one last time marked deprecated so the refresh pipeline
+    # drops it and records the tombstone.
     previous = {
         "mercury-2": {
             "model_id": "mercury-2",
@@ -265,14 +269,14 @@ def test_inception_api_omission_does_not_mark_model_deprecated() -> None:
     }
     rows = [{"model_id": "mercury-3", "deprecated": False}]
 
-    retained = _update_inception.retain_unlisted_models(
-        rows, previous, checked_at="2026-12-10"
+    retired = _update_inception.retire_unlisted_models(
+        rows, previous, checked_at="2026-12-20"
     )
 
-    omitted = next(row for row in retained if row["model_id"] == "mercury-2")
-    assert omitted["deprecated"] is False
+    omitted = next(row for row in retired if row["model_id"] == "mercury-2")
+    assert omitted["deprecated"] is True
     assert omitted["extra"]["not_listed_in_current_provider_api"] is True
-    assert omitted["extra"]["provider_api_checked_at"] == "2026-12-10"
+    assert omitted["extra"]["provider_api_checked_at"] == "2026-12-20"
 
 
 def test_inception_chat_entry_uses_derived_reasoning_efforts() -> None:
