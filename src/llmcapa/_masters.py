@@ -80074,6 +80074,17 @@ HUGGINGFACE_TAGS: tuple[str, ...] = (
     "relic",
     "smolswarm",
     "y2k",
+    "arxiv:1801.07243",
+    "base_model:finetune:deepseek-ai/DeepSeek-V4-Flash-Base",
+    "base_model:finetune:mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "base_model:meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+    "base_model:quantized:meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+    "dataset:wenhaoyan77/SCAIL2-MotionPair-60K-OSS",
+    "mistral-5-nano",
+    "museglimmer",
+    "nemochonk",
+    "prime-agent",
+    "rlm",
 )
 
 _HUGGINGFACE_TAG_IDS: dict[str, int] = {

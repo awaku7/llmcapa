@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import _update_inception
+import refresh_catalogs
 
 # The roster table as published on https://docs.inceptionlabs.ai/get-started/models
 # (Markdown form), captured 2026-12-20.
@@ -102,6 +103,45 @@ def test_page_entry_handles_decides_documented_json_format() -> None:
     assert decide["supports_vision"] is True
 
 
+def test_page_entry_can_explicitly_omit_redundant_list_pricing() -> None:
+    rows = _roster()
+    entry = _update_inception._page_entry(
+        next(row for row in rows if row["model_id"] == "mercury-2.5"),
+        "2026-12-20",
+    )
+    assert entry["pricing"] == {
+        "input_per_1m": 0.2,
+        "cached_input_per_1m": 0.02,
+        "output_per_1m": 0.75,
+        "currency": "USD",
+    }
+    assert "list_pricing" not in entry["extra"]
+    assert entry["extra"]["officially_enumerated_billing_fields"] == [
+        "list_pricing",
+        "pricing_status",
+        "pricing_source",
+    ]
+
+    previous = {
+        "models": [
+            {
+                **entry,
+                "extra": {
+                    **entry["extra"],
+                    "list_pricing": {
+                        "input_per_1m": 0.2,
+                        "cached_input_per_1m": 0.02,
+                        "output_per_1m": 0.75,
+                        "currency": "USD",
+                    },
+                    "pricing_status": "standard",
+                },
+            }
+        ]
+    }
+    refresh_catalogs.validate_refreshed_catalog(previous, {"models": [entry]})
+
+
 def test_generated_edit_2_record_matches_the_catalog() -> None:
     catalog = json.loads(
         (ROOT / "src" / "llmcapa" / "data" / "inception.json").read_text(
@@ -112,7 +152,16 @@ def test_generated_edit_2_record_matches_the_catalog() -> None:
     checked_at = current["extra"]["official_source_checked_at"]
     entries = _update_inception.build_page_entries(_roster(), API_IDS, checked_at)
     generated = next(e for e in entries if e["model_id"] == "mercury-edit-2")
-    assert generated == current
+    assert generated["extra"]["officially_enumerated_billing_fields"] == [
+        "list_pricing",
+        "pricing_status",
+        "pricing_source",
+    ]
+    generated_without_marker = {**generated, "extra": dict(generated["extra"])}
+    current_without_marker = {**current, "extra": dict(current["extra"])}
+    generated_without_marker["extra"].pop("officially_enumerated_billing_fields")
+    current_without_marker["extra"].pop("officially_enumerated_billing_fields", None)
+    assert generated_without_marker == current_without_marker
 
 
 def test_voice_entry_uses_roster_values() -> None:

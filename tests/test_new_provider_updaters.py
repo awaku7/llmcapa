@@ -59,6 +59,35 @@ def test_bytedance_official_page_fetch_retries_transient_tls_error(monkeypatch):
     assert timeouts == [30, 30]
 
 
+def test_bytedance_official_page_uses_curl_after_urllib_transport_failures(
+    monkeypatch,
+):
+    updater = _load("update_bytedance")
+    monkeypatch.setattr(
+        updater,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            URLError(TimeoutError("TLS handshake timed out"))
+        ),
+    )
+    monkeypatch.setattr(updater.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updater.shutil, "which", lambda _name: "curl.exe")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout=b"x" * 1200, stderr=b"")
+
+    monkeypatch.setattr(updater.subprocess, "run", fake_run)
+
+    assert len(updater._fetch_official_page_text()) == 1200
+    command, kwargs = calls[0]
+    assert command[0] == "curl.exe"
+    assert command[-1] == updater.SOURCE
+    assert kwargs["capture_output"] is True
+    assert kwargs["check"] is False
+
+
 def test_particle_model_section_matches_public_id_under_human_heading():
     updater = _load_particle_updater()
     spec = next(

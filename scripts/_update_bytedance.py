@@ -8,6 +8,8 @@ OpenRouter is deliberately not consulted.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,8 +31,9 @@ VIDEO_PRICES = json.loads(
 
 
 def _fetch_official_page_text() -> str:
-    """Fetch the official page, retrying transient connection/TLS failures."""
+    """Fetch the official page, retrying urllib before an optional curl fallback."""
     req = Request(SOURCE, headers={"User-Agent": "llmcapa-official-updater/1.0"})
+    last_error: URLError | TimeoutError | None = None
     for attempt in range(3):
         try:
             with urlopen(req, timeout=30) as response:
@@ -38,11 +41,49 @@ def _fetch_official_page_text() -> str:
         except HTTPError:
             # An HTTP response is not a transient transport failure.
             raise
-        except (URLError, TimeoutError):
+        except (URLError, TimeoutError) as exc:
+            last_error = exc
             if attempt == 2:
-                raise
+                break
             time.sleep(attempt + 1)
-    raise AssertionError("unreachable")
+
+    # Some Windows network stacks fail Python's TLS handshake to Volcengine,
+    # even when the system curl client can reach the same official page. Keep
+    # urllib as the normal stdlib path and use curl only as an optional fallback.
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if curl is None:
+        assert last_error is not None
+        raise last_error
+    result = subprocess.run(
+        [
+            curl,
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "60",
+            "--max-filesize",
+            "3000000",
+            "--user-agent",
+            "llmcapa-official-updater/1.0",
+            SOURCE,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(
+            f"curl fallback failed with code {result.returncode}: {detail}"
+        ) from last_error
+    return result.stdout[:800_000].decode("utf-8", "ignore").lower()
 
 
 def main() -> None:

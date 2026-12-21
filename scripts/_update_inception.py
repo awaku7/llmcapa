@@ -384,6 +384,15 @@ def _page_entry(
         "official_source_checked_at": today,
         "official_spec_refresh": "documented_official_page",
         "supported_endpoints": endpoints,
+        # The complete roster publishes effective prices and marks discounted
+        # prices explicitly with a struck-through list price and an arrow.
+        # A missing list_pricing value therefore means the current page has no
+        # separate list price for this model, rather than an incomplete scrape.
+        "officially_enumerated_billing_fields": [
+            "list_pricing",
+            "pricing_status",
+            "pricing_source",
+        ],
     }
     list_pricing = row.get("list_pricing")
     if list_pricing:
