@@ -484,6 +484,25 @@ def ts_to_iso(ts: Any) -> str | None:
         return None
 
 
+_MODALITY_CANONICAL = {"embeddings": "embedding", "decisions": "decision"}
+
+
+def _normalize_modalities(values: list) -> list:
+    """Canonicalize modality spellings and drop duplicates.
+
+    The Models API, the frontend cards and the Decisions roster do not
+    share one vocabulary ("embeddings"/"decisions" vs the catalog's
+    "embedding"/"decision").  Every source funnels through map_model(),
+    so normalize here once.
+    """
+    out: list = []
+    for value in values:
+        canonical = _MODALITY_CANONICAL.get(value, value)
+        if canonical not in out:
+            out.append(canonical)
+    return out
+
+
 def map_model(raw: dict) -> dict:
     mid = raw.get("id") or ""
     arch = raw.get("architecture") or {}
@@ -499,13 +518,15 @@ def map_model(raw: dict) -> dict:
         in_mod = ["text"]
     if not out_mod:
         out_mod = ["text"]
+    in_mod = _normalize_modalities(in_mod)
+    out_mod = _normalize_modalities(out_mod)
 
     vision = any(x in in_mod for x in ("image", "video"))
     has_audio_in = "audio" in in_mod
     has_file = "file" in in_mod
     has_image_out = "image" in out_mod
     has_audio_out = "audio" in out_mod
-    has_embedding_out = "embedding" in out_mod or "embeddings" in out_mod
+    has_embedding_out = "embedding" in out_mod
 
     tools = "tools" in params_set or "tool_choice" in params_set
     json_mode = "response_format" in params_set or "structured_outputs" in params_set
@@ -740,11 +761,8 @@ def map_model(raw: dict) -> dict:
         row["reasoning_effort_values"] = list(DEFAULT_EFFORT)
 
     decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
-    if decision_spec is not None or "decisions" in out_mod:
+    if decision_spec is not None or "decision" in out_mod:
         chat_decision = bool((decision_spec or {}).get("chat_completion"))
-        row["output_modalities"] = [
-            "decision" if modality == "decisions" else modality for modality in out_mod
-        ]
         if not chat_decision and "text" not in out_mod:
             # Decision-only model: it serves the Decisions endpoint,
             # which is not the OpenAI-compatible chat API, so none of

@@ -28,6 +28,14 @@ def fetch_inventory() -> dict:
     return payload
 
 
+_MODALITY_CANONICAL = {"embeddings": "embedding", "decisions": "decision"}
+
+
+def _canonical_modality(value: str) -> str:
+    """Map the API's modality spellings to the catalog's canonical ones."""
+    return _MODALITY_CANONICAL.get(value, value)
+
+
 def _quantity_value(value: object) -> int:
     if not isinstance(value, dict):
         return 0
@@ -64,14 +72,14 @@ def _normalize_item(item: dict, checked_at: str) -> dict:
     output_entries = item.get("output_modalities") or []
     inputs = sorted(
         {
-            str(row["type"]).casefold()
+            _canonical_modality(str(row["type"]).casefold())
             for row in input_entries
             if isinstance(row, dict) and row.get("type")
         }
     )
     outputs = sorted(
         {
-            str(row["type"]).casefold()
+            _canonical_modality(str(row["type"]).casefold())
             for row in output_entries
             if isinstance(row, dict) and row.get("type")
         }
@@ -134,7 +142,7 @@ def _normalize_item(item: dict, checked_at: str) -> dict:
     cache_input = _price_for(input_entries, "cached_prompt")
     if cache_input is not None:
         extra["cached_input_per_1m"] = cache_input
-    return {
+    record = {
         "provider": "morph",
         "model_id": model_id,
         "display_name": str(item.get("name") or model_id),
@@ -158,6 +166,32 @@ def _normalize_item(item: dict, checked_at: str) -> dict:
         "license_type": "api",
         "extra": extra,
     }
+    if "decision" in outputs:
+        # The API states only the decision output type for these models;
+        # every detail it does not state stays unknown rather than
+        # borrowed from another provider's decision API.
+        record["decision"] = {
+            "decision": True,
+            "question_kinds": [],
+            "answer_fields": [],
+            "returns_probabilities": None,
+            "returns_confidence": None,
+            "calibrated_confidence": None,
+            "parallel_questions": None,
+            "free_form_text": None,
+            "type_errors_possible": None,
+            "deterministic": None,
+            "state_shapes": [],
+            "max_state_tokens": None,
+            "max_total_tokens": None,
+            "output_token_billing": None,
+            "endpoints": [],
+            "source_url": SOURCE,
+            "checked_at": checked_at,
+            "status": "documented",
+            "extra": {},
+        }
+    return record
 
 
 def parse_inventory(payload: dict, *, checked_at: str = "2026-01-01") -> list[dict]:

@@ -346,6 +346,7 @@ ______________________________________________________________________
 | `show` 出力 | ネストしたレコードを行展開し、`decision.question_kinds  choice, score, noul` のようにドット区切りで表示 |
 | `ctx` / `out` | `-`（未確認）/ `65536` / `65.5K` / `1M`。`0` は未確認として `-` を表示する |
 | `VTRJS` | vision / tools（= function_calling） / reasoning / json_mode / streaming。`-`=非対応、`?`=カタログ上未確認 |
+| `mod` | テキスト以外のモダリティを `入力→出力` の形で短く表示。`i`=image、`a`=audio、`v`=video、`f`=file、`e`=embedding、`d`=decision、`s`=speech、`r`=rerank。表に無い値は単語のまま出す。テキストのみは空欄、モダリティの記録が無ければ `?` |
 | `*` | deprecated マーカー（テーブル表示のみ。CSV/Markdown では `deprecated` の yes/no 列に置換） |
 | `$/1M in/out` | `input_per_1m`/`output_per_1m`。USD 以外は通貨コードを前置 |
 | 幅 | 端末幅（非TTYは 120）に収まるよう `model_id` を優先的に `...` で切り詰め。`--wide` で無効化 |

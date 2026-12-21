@@ -763,10 +763,15 @@ def split_modalities(val: Any) -> list[str]:
         if not s or s in {"null", "none"}:
             return ["text"]
         raw_parts = [p.strip() for p in re.split(r"[,/|]", s) if p.strip()]
-    # llmcapa models document/PDF modalities as file inputs.
-    parts = [
-        "file" if part in {"document", "documents"} else part for part in raw_parts
-    ]
+    # llmcapa models document/PDF modalities as file inputs, and uses the
+    # singular spelling for embedding/decision outputs.
+    canonical = {
+        "document": "file",
+        "documents": "file",
+        "embeddings": "embedding",
+        "decisions": "decision",
+    }
+    parts = [canonical.get(part, part) for part in raw_parts]
     return parts or ["text"]
 
 

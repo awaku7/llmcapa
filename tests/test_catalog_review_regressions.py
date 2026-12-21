@@ -10,10 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "src"))
 
+import _update_azure_foundry
 import _update_deepinfra
 import _update_hf_official_orgs
 import _update_inception
 import _update_tencent
+from provider_updates import morph, perplexity
 
 import llmcapa
 
@@ -347,3 +349,56 @@ def test_bundled_tencent_hy3_efforts_match_model_cards() -> None:
         model = next(m for m in tencent["models"] if m["model_id"] == model_id)
         assert model["reasoning_effort_values"] == ["no_think", "low", "high"]
         assert "Tencent-Hunyuan" in model["extra"]["reasoning_effort_source"]
+
+
+def test_azure_foundry_split_modalities_uses_canonical_spellings() -> None:
+    assert _update_azure_foundry.split_modalities("text,embeddings") == [
+        "text",
+        "embedding",
+    ]
+    assert _update_azure_foundry.split_modalities(["decisions"]) == ["decision"]
+    # The pre-existing document -> file mapping is unchanged.
+    assert _update_azure_foundry.split_modalities("document") == ["file"]
+
+
+def test_morph_modalities_use_canonical_spellings() -> None:
+    record = morph._normalize_item(
+        {
+            "id": "reflex",
+            "name": "Reflex",
+            "input_modalities": [{"type": "text"}],
+            "output_modalities": [{"type": "decisions"}],
+        },
+        "2026-12-21",
+    )
+    assert record["output_modalities"] == ["decision"]
+    # A decision-modality record also carries a decision block; the API
+    # states nothing beyond the type, so the details stay unknown. In
+    # particular the boolean details are null, not False: False would
+    # assert a negative the API never states (that convention belongs to
+    # documented typed-decision APIs such as System One).
+    assert record["decision"]["decision"] is True
+    assert record["decision"]["question_kinds"] == []
+    assert record["decision"]["endpoints"] == []
+    assert record["decision"]["free_form_text"] is None
+    assert record["decision"]["type_errors_possible"] is None
+
+
+def test_bundled_morph_decision_details_stay_unknown() -> None:
+    morph = json.loads(
+        (ROOT / "src/llmcapa/data/morph.json").read_text(encoding="utf-8")
+    )
+    blocks = [m["decision"] for m in morph["models"] if "decision" in m]
+    assert blocks, "expected bundled Morph decision records"
+    for block in blocks:
+        # The Morph API states only the decision output type; unstated
+        # boolean details stay null rather than False.
+        assert block["free_form_text"] is None
+        assert block["type_errors_possible"] is None
+
+
+def test_perplexity_embedding_record_uses_canonical_spelling() -> None:
+    record = perplexity._new_record(
+        {"kind": "embedding", "model_id": "pplx-embed", "display_name": "Pplx Embed"}
+    )
+    assert record["output_modalities"] == ["embedding"]

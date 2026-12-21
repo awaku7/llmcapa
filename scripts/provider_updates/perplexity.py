@@ -206,7 +206,7 @@ def _new_record(snapshot: dict) -> dict:
         "context_window": 32000 if embedding else 0,
         "max_output_tokens": 0,
         "input_modalities": ["text"],
-        "output_modalities": ["embeddings"] if embedding else ["text"],
+        "output_modalities": ["embedding"] if embedding else ["text"],
         "supports_function_calling": None,
         "supports_json_mode": None,
         "supports_json_schema": None,

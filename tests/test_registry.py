@@ -149,6 +149,23 @@ def test_record_schema_parse_exception_identifies_model(monkeypatch):
     assert isinstance(exc_info.value.__cause__, ValueError)
 
 
+def test_no_plural_modality_spellings_in_bundled_catalogs():
+    # The catalog vocabulary is singular: "embedding" / "decision".
+    # Some sources spell them "embeddings" / "decisions"; updaters
+    # normalize those spellings before writing, and this guards the
+    # bundled data against the plurals coming back.
+    for path in sorted(DATA_DIR.glob("*.json")):
+        for _, record in _all_records(path):
+            for side in ("input_modalities", "output_modalities"):
+                values = record.get(side) or []
+                assert (
+                    "embeddings" not in values
+                ), f"{path.name}:{record['model_id']} {side} uses 'embeddings'"
+                assert (
+                    "decisions" not in values
+                ), f"{path.name}:{record['model_id']} {side} uses 'decisions'"
+
+
 def test_no_duplicate_model_ids_within_each_provider_file():
     # The same model can be offered by multiple providers.  Provider-scoped
     # lookups are deterministic; unscoped lookups intentionally have no

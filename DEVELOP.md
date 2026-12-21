@@ -307,6 +307,7 @@ ______________________________________________________________________
 | `show` output | Nested records are expanded as dotted rows, e.g. `decision.question_kinds  choice, score, noul` |
 | `ctx` / `out` | `-` (unverified) / `65536` / `65.5K` / `1M`. A stored `0` renders as `-` so unknown is not mistaken for zero |
 | `VTRJS` | vision / tools (function calling) / reasoning / json_mode / streaming. `-` = unsupported, `?` = unknown in the catalog |
+| `mod` | Non-text modalities compactly as `in→out`: `i` = image, `a` = audio, `v` = video, `f` = file, `e` = embedding, `d` = decision, `s` = speech, `r` = rerank; values outside the table render as the word itself. Text-only renders blank; no modalities recorded renders `?` |
 | `*` | Deprecated marker for table output only; csv/markdown replace it with an explicit `deprecated` yes/no column |
 | `$/1M in/out` | `input_per_1m`/`output_per_1m`; non-USD currencies are prefixed with the currency code |
 | Width | Fits the terminal width (120 when piped) by shortening `model_id` with `...`; `--wide` disables it |

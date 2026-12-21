@@ -23,6 +23,40 @@ def test_units_formatting():
     assert cli._fmt_tokens(1048576) == "1M"
 
 
+def _cap(input_modalities, output_modalities):
+    return Capability(
+        provider="test",
+        model_id="mod-model",
+        input_modalities=input_modalities,
+        output_modalities=output_modalities,
+    )
+
+
+def test_mod_column():
+    # Text is the assumed default and is omitted from both sides.
+    assert cli._mod(_cap(["text", "image"], ["text"])) == "i→"
+    assert cli._mod(_cap(["text"], ["text", "embedding"])) == "→e"
+    assert cli._mod(_cap(["text", "audio"], ["text", "audio"])) == "a→a"
+    assert cli._mod(_cap(["text", "video"], ["text"])) == "v→"
+    # Text-only renders blank; no record at all renders "?" (unknown).
+    assert cli._mod(_cap(["text"], ["text"])) == ""
+    assert cli._mod(_cap([], [])) == "?"
+    # Values outside the letter table render as the word itself.
+    assert cli._mod(_cap(["text", "pdf"], ["text"])) == "pdf→"
+    assert cli._mod(_cap(["text"], ["text", "transcription"])) == "→transcription"
+    # Canonical order wins over record order, and duplicates collapse.
+    assert cli._mod(_cap(["video", "image", "image"], ["text"])) == "iv→"
+
+
+def test_mod_column_is_in_default_columns(capsys):
+    rc = cli.main(["list", "--provider", "anthropic", "--limit", "3"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    header = out.splitlines()[0]
+    assert "VTRJS" in header
+    assert "mod" in header.split()
+
+
 def test_deprecated_hidden_by_default(capsys):
     rc = cli.main(["search", PREFIX, "--limit", "5"])
     out = capsys.readouterr().out
@@ -194,6 +228,7 @@ def test_find_decision_models(capsys):
         "perplexity",
         "microsoft",
         "google",
+        "morph",
     }
 
 
