@@ -253,9 +253,7 @@ def _pricing_lookup():
 
 def test_mistral_5_flash_row_matches_official_facts():
     card = SCRAPER.extract_card("mistral-5-flash", FLASH_CARD)
-    row = UPDATER.build_row(
-        "mistral-5-flash", card, pricing_page=_pricing_lookup()
-    )
+    row = UPDATER.build_row("mistral-5-flash", card, pricing_page=_pricing_lookup())
     assert row["model_id"] == "mistral-5-flash"
     assert row["context_window"] == 1_000_000
     assert row["max_output_tokens"] == 256_000

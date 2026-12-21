@@ -97,7 +97,7 @@ def _new_badges(body, start):
     seg = body[start : start + 3000]
     return [
         htmlmod.unescape(x).strip()
-        for x in re.findall(r'text-eyebrow-small[^>]*>(?:<p>)?([^<]{1,60})</', seg)
+        for x in re.findall(r"text-eyebrow-small[^>]*>(?:<p>)?([^<]{1,60})</", seg)
     ]
 
 
@@ -280,7 +280,6 @@ def parse_pricing_page(body):
                 },
             )
     return prices
-
 
 
 def extract_card(slug, body):
@@ -602,9 +601,7 @@ def extract_card(slug, body):
             if not any(row["icons"].get(t) for t in NEW_MODALITY_ICONS):
                 return None
             return [
-                _ICON_MODALITY[t]
-                for t in NEW_MODALITY_ICONS
-                if row["icons"].get(t)
+                _ICON_MODALITY[t] for t in NEW_MODALITY_ICONS if row["icons"].get(t)
             ]
 
         card_in_mods = _active_mods(in_row)
@@ -615,9 +612,7 @@ def extract_card(slug, body):
         if feat_names:
             present_new = set(feat_names)
             feats = {name: (name in present_new) for name in FEATURE_NAMES}
-        banner = re.search(
-            r"This model is deprecated since (" + MONTH_RE + r")", text
-        )
+        banner = re.search(r"This model is deprecated since (" + MONTH_RE + r")", text)
         if banner:
             try:
                 bdt = datetime.strptime(banner.group(1), "%B %d, %Y")

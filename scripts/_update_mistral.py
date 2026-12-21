@@ -535,9 +535,7 @@ def main() -> None:
     raw = json.loads(SCRAPE.read_text(encoding="utf-8"))
     pricing_raw = raw.get("pricing") or {}
     if not pricing_raw:
-        raise SystemExit(
-            "Mistral scrape has no pricing-page data; refusing to update"
-        )
+        raise SystemExit("Mistral scrape has no pricing-page data; refusing to update")
     pricing_page = {pricing_name_key(k): v for k, v in pricing_raw.items()}
     models = raw.get("models") or {}
     if not models:
