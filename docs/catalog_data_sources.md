@@ -67,6 +67,17 @@ any SSR (Server-Side Rendering) limitations and known issues.
 | **Script** | `scripts/_update_inception.py` |
 | **Coverage** | Mercury 2, Mercury 2.5, and Mercury Edit 2; structured-output and FIM/Edit metadata are kept separately. |
 
+## Mistral
+
+| Item | Detail |
+|---|---|
+| **Data file** | `src/llmcapa/data/mistral.json` |
+| **Method** | Official model cards at `https://docs.mistral.ai/models` (static HTML, no browser) plus the official pricing page `https://docs.mistral.ai/inference/pricing` |
+| **Card format** | The current cards carry the facts in dedicated markup: license/status badges after the H1, copyable API-id chips (primary id, aliases, version), labelled spec rows (input/output modality icons, context window, max output, price rows), and a Features tab listing the supported features. |
+| **Pricing** | Token prices come from the card's own price rows when present; cards without price rows (e.g. Mistral 5 Nano / Flash) are filled from the pricing page. Cached-input prices are stored in `extra.cached_input_per_1m`. Specialty units (`/Min`, `/1000 Pages`, `/M Chars`) are read from the cards only. |
+| **Failure policy** | If the pricing page cannot be fetched or yields no token prices, the update aborts instead of silently keeping or dropping prices. |
+| **Script** | `scripts/_scrape_mistral.py`, `scripts/_update_mistral.py` |
+
 ## Other Providers
 
 | Provider | Method | SSR issue |
