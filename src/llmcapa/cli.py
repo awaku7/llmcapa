@@ -131,6 +131,60 @@ def _flags(cap: Capability) -> str:
     )
 
 
+# Canonical order and single-letter rendering for the ``mod`` column.
+# Values outside this table (e.g. "transcription", "pdf") render as
+# the word itself.
+_MOD_LETTERS: tuple[tuple[str, str], ...] = (
+    ("text", "t"),
+    ("image", "i"),
+    ("audio", "a"),
+    ("video", "v"),
+    ("file", "f"),
+    ("embedding", "e"),
+    ("decision", "d"),
+    ("speech", "s"),
+    ("rerank", "r"),
+)
+
+
+def _mod_side(modalities: list[str]) -> str:
+    """Render one side (input or output) of the ``mod`` column.
+
+    Text is the assumed default and is omitted.  The remaining values
+    render in canonical order, deduplicated: known ones as single
+    letters, any other value as the word itself.  When a word takes
+    part, the parts are joined with ``+`` so the boundary stays
+    readable (e.g. ``i+pdf``).
+    """
+    present = {m for m in modalities if m != "text"}
+    if not present:
+        return ""
+    parts: list[str] = []
+    for name, letter in _MOD_LETTERS:
+        if name != "text" and name in present:
+            parts.append(letter)
+            present.discard(name)
+    parts.extend(sorted(present))
+    if any(len(part) > 1 for part in parts):
+        return "+".join(parts)
+    return "".join(parts)
+
+
+def _mod(cap: Capability) -> str:
+    """Compact modality column: non-text modalities as ``in→out``.
+
+    Text-only models render blank; a record with no modalities at
+    all renders ``?`` (unknown), keeping the two cases distinct.
+    """
+    if not cap.input_modalities and not cap.output_modalities:
+        return "?"
+    left = _mod_side(cap.input_modalities)
+    right = _mod_side(cap.output_modalities)
+    if not left and not right:
+        return ""
+    return f"{left}→{right}"
+
+
 # Specialized (nested) capability records that can be queried per row.
 _CAPABILITY_NAMES: tuple[str, ...] = (
     "image",
@@ -240,6 +294,8 @@ _COLUMN_ALIASES: dict[str, str] = {
     "max_output_tokens": "out",
     "flags": "flags",
     "features": "flags",
+    "mod": "mod",
+    "modalities": "mod",
     "vision": "vision",
     "tools": "tools",
     "function_calling": "tools",
@@ -300,6 +356,7 @@ _COLUMNS: dict[str, tuple[str, Callable[[Capability], str]]] = {
     "ctx": ("ctx", lambda c: _fmt_tokens(c.context_window)),
     "out": ("out", lambda c: _fmt_tokens(c.max_output_tokens)),
     "flags": ("VTRJS", _flags),
+    "mod": ("mod", _mod),
     "vision": ("vision", lambda c: _tri(c.supports_vision)),
     "tools": ("tools", lambda c: _tri(c.supports_function_calling)),
     "reasoning": ("reasoning", lambda c: _tri(c.supports_reasoning)),
@@ -346,6 +403,7 @@ _DEFAULT_COLUMNS: tuple[str, ...] = (
     "ctx",
     "out",
     "flags",
+    "mod",
     "price",
 )
 _WIDE_COLUMNS: tuple[str, ...] = (

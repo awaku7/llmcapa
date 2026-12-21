@@ -344,3 +344,30 @@ def test_refresh_failure_retires_nothing(
     # The refresh stopped before any write: the previously cataloged
     # route was not retired on the basis of a failed fetch.
     assert out.read_bytes() == before
+
+
+def test_plural_modality_spellings_are_normalized() -> None:
+    raw = dict(CHAT_MODEL)
+    raw["architecture"] = {
+        "input_modalities": ["text"],
+        "output_modalities": ["embeddings"],
+    }
+
+    row = updater.map_model(raw)
+
+    assert row["output_modalities"] == ["embedding"]
+    # The embedding classification still applies after normalization.
+    assert row["supports_chat_completion"] is False
+
+
+def test_mixed_decision_spellings_collapse_to_one() -> None:
+    raw = dict(GROUNDHOG)
+    raw["architecture"] = {
+        **GROUNDHOG["architecture"],
+        "output_modalities": ["decision", "decisions"],
+    }
+
+    row = updater.map_model(raw)
+
+    assert row["output_modalities"] == ["decision"]
+    assert row["decision"]["decision"] is True
