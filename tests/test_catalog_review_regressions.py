@@ -373,10 +373,28 @@ def test_morph_modalities_use_canonical_spellings() -> None:
     )
     assert record["output_modalities"] == ["decision"]
     # A decision-modality record also carries a decision block; the API
-    # states nothing beyond the type, so the details stay unknown.
+    # states nothing beyond the type, so the details stay unknown. In
+    # particular the boolean details are null, not False: False would
+    # assert a negative the API never states (that convention belongs to
+    # documented typed-decision APIs such as System One).
     assert record["decision"]["decision"] is True
     assert record["decision"]["question_kinds"] == []
     assert record["decision"]["endpoints"] == []
+    assert record["decision"]["free_form_text"] is None
+    assert record["decision"]["type_errors_possible"] is None
+
+
+def test_bundled_morph_decision_details_stay_unknown() -> None:
+    morph = json.loads(
+        (ROOT / "src/llmcapa/data/morph.json").read_text(encoding="utf-8")
+    )
+    blocks = [m["decision"] for m in morph["models"] if "decision" in m]
+    assert blocks, "expected bundled Morph decision records"
+    for block in blocks:
+        # The Morph API states only the decision output type; unstated
+        # boolean details stay null rather than False.
+        assert block["free_form_text"] is None
+        assert block["type_errors_possible"] is None
 
 
 def test_perplexity_embedding_record_uses_canonical_spelling() -> None:
