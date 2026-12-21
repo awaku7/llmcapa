@@ -141,7 +141,7 @@ The model weights are separately released under Apache-2.0; their open-source
 license does not mean the hosted endpoint is free. See each model's
 `decision.source_url` and `extra.open_weights_url` for sources.
 
-`multimodal` is inferred when more than one input or output modality is present. `file_input` includes `file` and `pdf` input modalities; `embedding_output` includes `embedding` and `embeddings`.
+`multimodal` is inferred when more than one input or output modality is present. `file_input` includes `file` and `pdf` input modalities; `embedding_output` matches the `embedding` output modality (bundled catalog data is normalized to this spelling; the legacy plural `embeddings` is also accepted when reading records).
 
 ### 4.2 `ReasoningEffort`
 
