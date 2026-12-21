@@ -128,6 +128,11 @@ def parse_us_date(s: str | None) -> datetime | None:
         return None
 
 
+def pricing_name_key(name: str) -> str:
+    """Normalize a display name for pricing-page lookup."""
+    return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+
+
 def is_deprecated(m: dict) -> bool:
     status = str(m.get("status") or "").lower()
     if status in ("deprecated", "retired", "legacy", "discontinued", "eol"):
@@ -179,7 +184,7 @@ def _card_unit_price(model: dict, unit: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
-def build_row(slug: str, m: dict) -> dict:
+def build_row(slug: str, m: dict, pricing_page: dict | None = None) -> dict:
     mid = pick_model_id(m, slug)
     display = m.get("h1") or mid
     feats = m.get("features") or {}
@@ -225,7 +230,12 @@ def build_row(slug: str, m: dict) -> dict:
         if "codestral" in name_l or "codestral" in mid_l or "mamba" in name_l:
             fim = True
 
-    vision = has_vision(display, mid)
+    card_in_mods = m.get("card_in_mods")
+    if card_in_mods is not None:
+        # The card's Input icon row states the input modalities directly.
+        vision = "image" in card_in_mods
+    else:
+        vision = has_vision(display, mid)
     if is_ocr:
         vision = True
 
@@ -261,11 +271,14 @@ def build_row(slug: str, m: dict) -> dict:
         out_mods = ["text"]
         chat = False
     else:
-        in_mods = ["text"]
-        if vision:
-            in_mods.append("image")
-        if is_voxtral_chat and "audio" not in in_mods:
-            in_mods.append("audio")
+        if card_in_mods is not None:
+            in_mods = list(card_in_mods) or ["text"]
+        else:
+            in_mods = ["text"]
+            if vision:
+                in_mods.append("image")
+            if is_voxtral_chat and "audio" not in in_mods:
+                in_mods.append("audio")
         out_mods = ["text"]
 
     ctx = m.get("ctx_k")
@@ -306,6 +319,17 @@ def build_row(slug: str, m: dict) -> dict:
             else:
                 ip, op = float(all_dollar[1]), float(all_dollar[2])
 
+    cached_val = m.get("cached_input")
+    if pricing_page and not specialty_price:
+        page_prices = pricing_page.get(pricing_name_key(display))
+        if page_prices:
+            if ip is None and page_prices.get("input") is not None:
+                ip = float(page_prices["input"])
+            if op is None and page_prices.get("output") is not None:
+                op = float(page_prices["output"])
+            if cached_val is None and page_prices.get("cached") is not None:
+                cached_val = page_prices["cached"]
+
     if not specialty_price and (ip is not None or op is not None):
         pricing = {"currency": "USD"}
         if ip is not None:
@@ -317,9 +341,9 @@ def build_row(slug: str, m: dict) -> dict:
         "source": m.get("url") or f"https://docs.mistral.ai/models/{slug}",
         "card_slug": slug,
     }
-    if m.get("cached_input") is not None:
+    if cached_val is not None:
         try:
-            extra["cached_input_per_1m"] = float(m["cached_input"])
+            extra["cached_input_per_1m"] = float(cached_val)
         except (TypeError, ValueError):
             pass
     if m.get("status"):
@@ -353,6 +377,8 @@ def build_row(slug: str, m: dict) -> dict:
     if is_tts:
         # The model card may publish one character-rate (not two token rates).
         per_m_chars = _card_unit_price(m, "million_characters")
+        if per_m_chars is None and m.get("chars_price") is not None:
+            per_m_chars = float(m["chars_price"])
         if per_m_chars is not None:
             extra["price_per_1m_chars"] = per_m_chars
             extra["tts_price"] = per_m_chars
@@ -391,6 +417,8 @@ def build_row(slug: str, m: dict) -> dict:
     if feats.get("BBox Extraction"):
         extra["supports_bbox_extraction"] = True
 
+    reasoning = has_reasoning(display, mid) or m.get("card_reasoning") is True
+
     lic = (m.get("license") or "").lower()
     if lic == "open":
         license_type = "open"
@@ -413,7 +441,19 @@ def build_row(slug: str, m: dict) -> dict:
         "mistral-moderation-2603": ["mistral-moderation-latest", "mistral-moderation"],
         "mistral-ocr-4-0": ["mistral-ocr-latest", "mistral-ocr"],
     }
-    aliases = list(alias_map.get(mid, []))
+    chip_aliases: list[str] = []
+    for chip in m.get("idChips") or []:
+        if (
+            isinstance(chip, str)
+            and chip != mid
+            and chip not in SIDEBAR_JUNK
+            and re.fullmatch(r"[a-z][a-z0-9._-]{2,80}", chip)
+            and chip not in chip_aliases
+        ):
+            chip_aliases.append(chip)
+    aliases = chip_aliases + [
+        a for a in alias_map.get(mid, []) if a not in chip_aliases
+    ]
 
     return {
         "provider": "mistral",
@@ -427,7 +467,7 @@ def build_row(slug: str, m: dict) -> dict:
         "supports_json_mode": json_mode if chat else False,
         "supports_streaming": streaming,
         "supports_vision": vision,
-        "supports_reasoning": has_reasoning(display, mid),
+        "supports_reasoning": reasoning,
         "supports_chat_completion": chat,
         "supports_responses_api": False,
         "supports_reasoning_effort": False,
@@ -493,6 +533,12 @@ def main() -> None:
         raise SystemExit(f"Mistral official scrape failed: {scrape_script}")
 
     raw = json.loads(SCRAPE.read_text(encoding="utf-8"))
+    pricing_raw = raw.get("pricing") or {}
+    if not pricing_raw:
+        raise SystemExit(
+            "Mistral scrape has no pricing-page data; refusing to update"
+        )
+    pricing_page = {pricing_name_key(k): v for k, v in pricing_raw.items()}
     models = raw.get("models") or {}
     if not models:
         raise SystemExit(f"Mistral scrape returned no models: {SCRAPE}")
@@ -544,7 +590,7 @@ def main() -> None:
         if not m or m.get("is404"):
             skipped.append(slug)
             continue
-        row = build_row(slug, m)
+        row = build_row(slug, m, pricing_page=pricing_page)
         old = prev.get(row["model_id"])
         if old:
             old_ctx = old.get("context_window") or 0

@@ -17,6 +17,7 @@ from __future__ import annotations
 import html as htmlmod
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -25,6 +26,7 @@ OUT = WORKDIR / "_scratch_mistral_scrape_full.json"
 OVERVIEW_OUT = WORKDIR / "_scratch_mistral_overview.json"
 BASE = "https://docs.mistral.ai/models/"
 OVERVIEW = "https://docs.mistral.ai/models"
+PRICING = "https://docs.mistral.ai/inference/pricing"
 
 UA = "llmcapa-official-updater/1.0"
 
@@ -78,6 +80,207 @@ def page_text(body):
     text = re.sub(r"<[^>]+>", "\n", text)
     text = htmlmod.unescape(text)
     return re.sub(r"\n{2,}", "\n", text)
+
+
+NEW_MODALITY_ICONS = ("chat", "image", "microphone", "file")
+NEW_CAP_ICONS = ("lightbulb", "calculator", "squareDashed", "clock", "computer")
+_ICON_MODALITY = {
+    "chat": "text",
+    "image": "image",
+    "microphone": "audio",
+    "file": "file",
+}
+
+
+def _new_badges(body, start):
+    """Badge spans right after the H1: [license/ecosystem, status, ...]."""
+    seg = body[start : start + 3000]
+    return [
+        htmlmod.unescape(x).strip()
+        for x in re.findall(r'text-eyebrow-small[^>]*>(?:<p>)?([^<]{1,60})</', seg)
+    ]
+
+
+def _badge_license(badge):
+    low = (badge or "").lower()
+    if "premier" in low:
+        return "premier"
+    if "labs" in low:
+        return "labs"
+    if "open" in low or "apache" in low:
+        return "open"
+    return None
+
+
+def _new_chips(body):
+    """Copyable API-id chips (primary first) and the version chip."""
+    chips = []
+    for c in re.findall(r'<button[^>]*\bcopy="([^"]+)"', body):
+        c = c.strip()
+        if c and c not in chips:
+            chips.append(c)
+    verm = re.search(
+        r'data-code-inline="true">v<!--\s*-->([0-9]+(?:\.[0-9]+)*)</span>', body
+    )
+    return chips, (verm.group(1) if verm else None)
+
+
+def _row_icons(seg):
+    icons = {}
+    for cls, title in re.findall(
+        r'<svg[^>]*class="([^"]*)"[^>]*>\s*<title>([^<]+)</title>', seg
+    ):
+        icons[title] = "text-icon-disable" not in cls
+    return icons
+
+
+def _new_spec_rows(body):
+    """Labelled spec rows (<li class="flex mb-3 ...">) of the new card format.
+
+    Returns {label: {"text": row text, "icons": {icon title: active}}}.
+    """
+    rows = {}
+    for seg in re.findall(r'<li class="flex mb-3[^"]*">(.*?)</li>', body, re.DOTALL):
+        lab = re.search(r'<span class="truncate w-full">([^<]+)</span>', seg)
+        if not lab:
+            continue
+        label = htmlmod.unescape(lab.group(1)).strip()
+        text = htmlmod.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", seg)))
+        rows.setdefault(label, {"text": text.strip(), "icons": _row_icons(seg)})
+    return rows
+
+
+def _amount_k(text):
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*([kKmM])\b", text)
+    if not m:
+        return None
+    v = float(m.group(1))
+    return v * 1000.0 if m.group(2).upper() == "M" else v
+
+
+def _row_price(text):
+    if re.search(r"\bFree\b", text):
+        return 0.0
+    m = re.search(r"\$\s*([0-9]+(?:\.[0-9]+)?)", text)
+    return float(m.group(1)) if m else None
+
+
+def _new_price_rows(rows):
+    """Classify the price rows of a new-format card by unit."""
+    out = {
+        "token": {},
+        "min": None,
+        "page": None,
+        "annotated_page": None,
+        "chars": None,
+        "ordered": [],
+    }
+    for label, row in rows.items():
+        m = re.match(r"(Input|Cached input|Output)\s*(?:\(([^)]*)\))?", label)
+        if not m:
+            continue
+        kind = m.group(1)
+        unit = (m.group(2) or "").strip().lower()
+        val = _row_price(row["text"])
+        if val is None:
+            continue
+        out["ordered"].append(val)
+        if unit in ("", "/m tokens"):
+            out["token"][kind] = val
+        elif unit == "/min" and kind == "Input":
+            out["min"] = val
+        elif unit == "/1000 pages" and kind == "Input":
+            out["page"] = val
+        elif unit == "/1000 annotated pages" and kind == "Input":
+            out["annotated_page"] = val
+        elif unit == "/m chars" and kind == "Input":
+            out["chars"] = val
+    return out
+
+
+def _new_features(body):
+    """Feature names listed in the new card's Features tab (None if no tab)."""
+    fi = body.find('data-title="Features"')
+    if fi < 0:
+        return None
+    wi = body.find('data-title="Weights"', fi)
+    seg = body[fi : wi if wi > fi else fi + 200000]
+    names = []
+    for raw_name in re.findall(
+        r'<p class="text-h5 font-mistral truncate w-full">([^<]+)</p>', seg
+    ):
+        name = htmlmod.unescape(raw_name).strip()
+        if name.startswith("Built-In Tools"):
+            name = "Built-In Tools"
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _cell_text(cell_html):
+    return htmlmod.unescape(
+        re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cell_html))
+    ).strip()
+
+
+def _price_cell(text):
+    """One pricing-page cell -> (value, unit); unit "" means per 1M tokens."""
+    if not text or text == "-":
+        return None, None
+    if text.lower() == "free":
+        return 0.0, ""
+    m = re.match(r"\$\s*([0-9]+(?:\.[0-9]+)?)\s*(.*)$", text)
+    if not m:
+        return None, None
+    return float(m.group(1)), m.group(2).strip().lower()
+
+
+def parse_pricing_page(body):
+    """Token prices from the official pricing page, keyed by display name.
+
+    Only per-1M-token prices are returned; specialty units (/Min,
+    /1000 Pages, /M Chars) stay with the model cards themselves.
+    """
+    prices = {}
+    for table in re.findall(r"<table.*?</table>", body, re.DOTALL):
+        rows = []
+        for tr in re.findall(r"<tr.*?</tr>", table, re.DOTALL):
+            cells = [
+                _cell_text(c)
+                for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.DOTALL)
+            ]
+            if cells:
+                rows.append(cells)
+        if not rows or not rows[0] or rows[0][0] != "Model":
+            continue
+        header = [h.lower() for h in rows[0]]
+        if header == ["model", "price"]:
+            for cells in rows[1:]:
+                if len(cells) >= 2 and cells[1].lower() == "free":
+                    prices.setdefault(
+                        cells[0], {"input": 0.0, "cached": None, "output": None}
+                    )
+            continue
+        if "input" not in header:
+            continue
+        for cells in rows[1:]:
+            if len(cells) < 4:
+                continue
+            iv, iu = _price_cell(cells[1])
+            if iv is None or iu not in ("", "/m tokens"):
+                continue
+            cv, cu = _price_cell(cells[2])
+            ov, ou = _price_cell(cells[3])
+            prices.setdefault(
+                cells[0],
+                {
+                    "input": iv,
+                    "cached": cv if cu in ("", "/m tokens") else None,
+                    "output": ov if ou in ("", "/m tokens") else None,
+                },
+            )
+    return prices
+
 
 
 def extract_card(slug, body):
@@ -343,6 +546,85 @@ def extract_card(slug, body):
     )
     dollars = list(price_vals[:8])
 
+    # --- New card format (2026 docs redesign) -------------------------------
+    # Badges, copyable id chips, labelled spec rows and a Features tab carry
+    # the facts the old header/FEATURES markup used to expose. When any of
+    # them is present, its values win over the legacy heuristics above (which
+    # mostly read noise on the new pages, e.g. "$0" inside "$0.105").
+    badges = _new_badges(body, h1m.end() if h1m else 0)
+    chips, chip_ver = _new_chips(body)
+    spec_rows = _new_spec_rows(body)
+    new_format = bool(badges or chips or spec_rows)
+    id_chips = chips
+    card_in_mods = card_out_mods = None
+    card_reasoning = None
+    annotated_page_price = None
+    chars_price = None
+    if new_format:
+        if badges:
+            badge_lic = _badge_license(badges[0])
+            if badge_lic is not None:
+                lic = badge_lic
+            if len(badges) > 1:
+                status = badges[1]
+        if chip_ver:
+            ver = chip_ver
+        if chips:
+            primary = chips[0]
+            id_cands = list(dict.fromkeys(chips + id_cands))[:10]
+        price_rows = _new_price_rows(spec_rows)
+        ip = price_rows["token"].get("Input")
+        op = price_rows["token"].get("Output")
+        cache_p = price_rows["token"].get("Cached input")
+        min_p = price_rows["min"]
+        page_p = price_rows["page"]
+        annotated_page_price = price_rows["annotated_page"]
+        chars_price = price_rows["chars"]
+        dollars = list(price_rows["ordered"][:8])
+        if ip is not None or op is not None:
+            unit = "per_1m_tokens"
+        ctx_row = spec_rows.get("Context window")
+        if ctx_row:
+            ctx_val = _amount_k(ctx_row["text"])
+            if ctx_val is not None:
+                ctx_k = ctx_val
+        out_row_spec = spec_rows.get("Max output")
+        if out_row_spec:
+            out_val = _amount_k(out_row_spec["text"])
+            if out_val is not None:
+                max_out_k = out_val
+        in_row = spec_rows.get("Input")
+        out_row = spec_rows.get("Output")
+
+        def _active_mods(row):
+            if not row:
+                return None
+            if not any(row["icons"].get(t) for t in NEW_MODALITY_ICONS):
+                return None
+            return [
+                _ICON_MODALITY[t]
+                for t in NEW_MODALITY_ICONS
+                if row["icons"].get(t)
+            ]
+
+        card_in_mods = _active_mods(in_row)
+        card_out_mods = _active_mods(out_row)
+        if out_row and any(out_row["icons"].values()):
+            card_reasoning = bool(out_row["icons"].get("lightbulb"))
+        feat_names = _new_features(body)
+        if feat_names:
+            present_new = set(feat_names)
+            feats = {name: (name in present_new) for name in FEATURE_NAMES}
+        banner = re.search(
+            r"This model is deprecated since (" + MONTH_RE + r")", text
+        )
+        if banner:
+            try:
+                bdt = datetime.strptime(banner.group(1), "%B %d, %Y")
+                dep = f"{bdt.month}/{bdt.day}/{bdt.year}"
+            except ValueError:
+                pass
+
     return {
         "slug": slug,
         "url": BASE + slug,
@@ -353,6 +635,12 @@ def extract_card(slug, body):
         "primaryCode": primary,
         "idCandidates": id_cands,
         "plusN": plus_n,
+        "idChips": id_chips,
+        "card_in_mods": card_in_mods,
+        "card_out_mods": card_out_mods,
+        "card_reasoning": card_reasoning,
+        "annotated_page_price": annotated_page_price,
+        "chars_price": chars_price,
         "input_price": ip,
         "output_price": op,
         "unit": unit,
@@ -389,6 +677,11 @@ def main():
         # An unreadable previous snapshot is ignored in favor of a fresh scrape.
         except Exception:  # noqa: BLE001
             prev = {}
+    print("pricing...", flush=True)
+    pricing = parse_pricing_page(fetch(PRICING))
+    if not pricing:
+        raise SystemExit("Mistral pricing page yielded no token prices")
+    print(f"pricing models={len(pricing)}", flush=True)
     print("overview...", flush=True)
     ov_body = fetch(OVERVIEW)
     slugs = list(dict.fromkeys(re.findall(r'href="(/models/[^"]+)"', ov_body)))
@@ -457,6 +750,7 @@ def main():
                         "scraped_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                         "models": results,
                         "errors": errors,
+                        "pricing": pricing,
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -469,6 +763,7 @@ def main():
         "models": results,
         "errors": errors,
         "overview_slugs": slugs,
+        "pricing": pricing,
     }
     OUT.write_text(
         __import__("json").dumps(payload, ensure_ascii=False, indent=2),
