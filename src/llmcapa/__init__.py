@@ -47,7 +47,7 @@ try:
     __version__ = package_version("llmcapa")
 except PackageNotFoundError:
     # Source-tree fallback when the project is not installed yet.
-    __version__ = "0.6.26"
+    __version__ = "0.6.27"
 
 __all__ = [
     "AudioCapability",

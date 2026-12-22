@@ -68,6 +68,29 @@ def _pricing(api_pricing: dict[str, object]) -> dict[str, object]:
     return pricing
 
 
+# Mercury 2.5's published list prices.  The models page publishes these
+# rates without a discount marker, and the API's effective rates are
+# compared against them to derive the pricing status.  The same fields
+# are derived whichever source lists the model, so the record does not
+# depend on whether the API or the roster page supplied it.
+MERCURY_25_LIST_PRICING: dict[str, object] = {
+    "input_per_1m": 0.20,
+    "cached_input_per_1m": 0.02,
+    "output_per_1m": 0.75,
+    "currency": "USD",
+}
+
+
+def _pricing_status(pricing: dict[str, object], list_pricing: dict[str, object]) -> str:
+    """Derive the pricing status from effective vs published list rates."""
+    rate_fields = ("input_per_1m", "cached_input_per_1m", "output_per_1m")
+    return (
+        "promotional"
+        if any(pricing.get(key) != list_pricing[key] for key in rate_fields)
+        else "standard"
+    )
+
+
 def parse_reasoning_efforts(page: str) -> dict[str, list[str]]:
     """Parse the official Reasoning Efforts page into per-model values.
 
@@ -144,23 +167,8 @@ def _chat_entry(
     if model_id == "mercury-2.5":
         # The API provides the effective rates. A promotion exists only if
         # those rates differ from the published list prices.
-        list_pricing = {
-            "input_per_1m": 0.20,
-            "cached_input_per_1m": 0.02,
-            "output_per_1m": 0.75,
-            "currency": "USD",
-        }
-        extra["list_pricing"] = list_pricing
-        rate_fields = (
-            "input_per_1m",
-            "cached_input_per_1m",
-            "output_per_1m",
-        )
-        extra["pricing_status"] = (
-            "promotional"
-            if any(pricing.get(key) != list_pricing[key] for key in rate_fields)
-            else "standard"
-        )
+        extra["list_pricing"] = dict(MERCURY_25_LIST_PRICING)
+        extra["pricing_status"] = _pricing_status(pricing, MERCURY_25_LIST_PRICING)
     return {
         "provider": "inception",
         "model_id": model_id,
@@ -404,6 +412,14 @@ def _page_entry(
         }
         extra["pricing_status"] = "promotional"
         extra["pricing_source"] = MODELS_SOURCE
+    elif model_id == "mercury-2.5":
+        # Mercury 2.5's published list prices are tracked explicitly (see
+        # MERCURY_25_LIST_PRICING): the roster row states its effective
+        # rates without a sale marker, so derive the same fields the chat
+        # path derives from the API's rates.  Without this, a refresh on
+        # a day the API omits the model silently drops both fields.
+        extra["list_pricing"] = dict(MERCURY_25_LIST_PRICING)
+        extra["pricing_status"] = _pricing_status(pricing, MERCURY_25_LIST_PRICING)
     entry: dict[str, object] = {
         "provider": "inception",
         "model_id": model_id,
