@@ -129,6 +129,27 @@ def test_specialized_models_come_from_the_standard_grouped_table():
     assert healthcare["required_approval"] is False
 
 
+def test_specialized_entry_keeps_long_context_rates():
+    entries = {
+        model["model_id"]: model
+        for model in updater.parse_specialized_models(SPECIALIZED_MARKDOWN)
+    }
+    healthcare = updater.specialized_catalog_entry(entries["gpt-6-luna-healthcare"])
+    assert healthcare["pricing"] == {
+        "input_per_1m": 0.1,
+        "output_per_1m": 0.5,
+        "currency": "USD",
+        "long_input_per_1m": 0.2,
+        "long_output_per_1m": 0.75,
+        "prompt_length_threshold_tokens": 272000,
+    }
+    assert healthcare["extra"]["long_cached_input_per_1m"] == 0.02
+    # Rows whose long rates are "-" keep short-only pricing.
+    research = updater.specialized_catalog_entry(entries["gpt-rosalind-research"])
+    assert "long_input_per_1m" not in research["pricing"]
+    assert "long_cached_input_per_1m" not in research["extra"]
+
+
 def test_specialized_pricing_fills_models_with_pages(tmp_path, monkeypatch):
     catalog = tmp_path / "openai.json"
     catalog.write_text('{"models": []}\n', encoding="utf-8")

@@ -484,6 +484,15 @@ def _specialized_display_name(model_id: str) -> str:
 
 def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict:
     """Create/update a pricing-only specialized record without guessing capabilities."""
+    pricing = {
+        "input_per_1m": model["input_per_1m"],
+        "output_per_1m": model["output_per_1m"],
+        "currency": "USD",
+    }
+    if "long_input_per_1m" in model and "long_output_per_1m" in model:
+        pricing["long_input_per_1m"] = model["long_input_per_1m"]
+        pricing["long_output_per_1m"] = model["long_output_per_1m"]
+        pricing["prompt_length_threshold_tokens"] = LONG_CONTEXT_THRESHOLD_TOKENS
     entry = dict(previous or {})
     entry.update(
         {
@@ -496,11 +505,7 @@ def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict
             "output_modalities": entry.get("output_modalities", ["text"]),
             "deprecated": entry.get("deprecated", False),
             "aliases": entry.get("aliases", []),
-            "pricing": {
-                "input_per_1m": model["input_per_1m"],
-                "output_per_1m": model["output_per_1m"],
-                "currency": "USD",
-            },
+            "pricing": pricing,
         }
     )
     # Pricing is documented, but a separate model page does not document these
@@ -532,6 +537,8 @@ def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict
     )
     if "cached_input_per_1m" in model:
         extra["cached_input_per_1m"] = model["cached_input_per_1m"]
+    if "long_cached_input_per_1m" in model:
+        extra["long_cached_input_per_1m"] = model["long_cached_input_per_1m"]
     if model["required_approval"]:
         extra["required_approval"] = True
     if model["access_program_url"]:
