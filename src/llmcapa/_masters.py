@@ -80085,6 +80085,14 @@ HUGGINGFACE_TAGS: tuple[str, ...] = (
     "nemochonk",
     "prime-agent",
     "rlm",
+    "3dmm",
+    "arxiv:2611.14421",
+    "base_model:finetune:mistralai/Mistral-Large-Instruct-2411",
+    "base_model:finetune:moonshine-ai/moonshine-streaming-tiny",
+    "base_model:finetune:unsloth/Muse-Glimmer-1.5-30B-GGUF",
+    "base_model:unsloth/Muse-Glimmer-1.5-30B-GGUF",
+    "head-tracking",
+    "human-head",
 )
 
 _HUGGINGFACE_TAG_IDS: dict[str, int] = {

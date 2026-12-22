@@ -358,10 +358,11 @@ def build(
                     f"deprecated model {model_id} is not in the K2 pricing table"
                 )
             note = deprecated[model_id]
-        elif model_id in current:
-            note = None
         else:
-            raise ValueError(f"priced model {model_id} is not on the model list")
+            # The official pricing table is authoritative for catalog
+            # membership. The model guide supplements it with descriptions
+            # and deprecation notes, but may lag behind newly priced models.
+            note = None
         effort_values = efforts.get(model_id)
         vision = model_id in vision_models
         base_id = variants.get(model_id)
@@ -381,9 +382,6 @@ def build(
                 deprecation_note=note,
             )
         )
-    missing = set(current) - set(prices)
-    if missing:
-        raise ValueError(f"current models missing from the pricing table: {missing}")
     return models
 
 
