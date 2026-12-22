@@ -133,23 +133,22 @@ def test_openai_model_index_deprecation_is_detected():
     assert deprecated == {"/api/docs/models/computer-use-preview.md"}
 
 
-def test_openai_updater_adds_life_sciences_models_from_pricing_section(
+def test_openai_updater_adds_specialized_models_from_pricing_section(
     tmp_path, monkeypatch
 ):
     updater = _script_module("_update_openai")
-    pricing_markdown = """Life sciences models
+    pricing_markdown = """Specialized models
 
-Our latest Rosalind models.
+Standard
 
 ### Grouped Pricing Table data
-| Model | Input | Cached input | Output |
-| --- | --- | --- | --- |
-| gpt-rosalind-research | $5.00 | $0.50 | $25.00 |
-| gpt-rosalind-discovery | $5.00 | $0.50 | $25.00 |
+| Category | Model | Input | Output | Cached input | 30m write | 12h write |
+| --- | --- | --- | --- | --- | --- | --- |
+| Life Sciences - Trusted Access: [Rosalind](https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research) | gpt-rosalind-research (short context) | $5.00 | $25.00 | $0.50 | - | - |
+| Life Sciences - Trusted Access: [Rosalind](https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research) | gpt-rosalind-discovery (short context) | $5.00 | $25.00 | $0.50 | - | - |
+| Healthcare model configurations | gpt-6-luna-healthcare (short context) | $0.10 | $0.50 | $0.01 | $0.125 | $0.25 |
 
-Access is limited to approved internal research through the [trusted-access program](https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research).
-
-Multimodal models
+<a id="built-in-tools"></a>
 """
     catalog = tmp_path / "openai.json"
     catalog.write_text('{"models": []}\n', encoding="utf-8")
@@ -167,7 +166,11 @@ Multimodal models
         model["model_id"]: model
         for model in json.loads(catalog.read_text(encoding="utf-8"))["models"]
     }
-    assert set(models) == {"gpt-rosalind-research", "gpt-rosalind-discovery"}
+    assert set(models) == {
+        "gpt-rosalind-research",
+        "gpt-rosalind-discovery",
+        "gpt-6-luna-healthcare",
+    }
     research = models["gpt-rosalind-research"]
     assert research["display_name"] == "GPT-Rosalind Research"
     assert research["pricing"] == {
@@ -177,8 +180,22 @@ Multimodal models
     }
     assert research["extra"]["cached_input_per_1m"] == 0.5
     assert research["extra"]["required_approval"] is True
+    assert research["extra"]["access_program_url"] == (
+        "https://help.openai.com/en/articles/"
+        "20001193-gpt-rosalind-for-life-sciences-research"
+    )
+    assert research["extra"]["category"] == ("Life Sciences - Trusted Access: Rosalind")
     assert research["supports_responses_api"] is None
     assert research["extra"]["spec_status"] == "pricing_only"
+    healthcare = models["gpt-6-luna-healthcare"]
+    assert healthcare["display_name"] == "GPT-6 Luna Healthcare"
+    assert healthcare["pricing"] == {
+        "input_per_1m": 0.1,
+        "output_per_1m": 0.5,
+        "currency": "USD",
+    }
+    assert healthcare["extra"]["category"] == "Healthcare model configurations"
+    assert "required_approval" not in healthcare["extra"]
 
 
 def _register_anthropic_fixture_models(metadata) -> None:

@@ -70,25 +70,96 @@ def test_prices_are_read_by_header_not_by_column_position():
     assert updater.parse_pricing_table(text)["gpt-sol"]["cached_input_per_1m"] == 1
 
 
-def test_life_sciences_rates_follow_headings_even_if_reordered():
-    markdown = """Life sciences models
+SPECIALIZED_MARKDOWN = """Specialized models
 
-Access is limited to approved users.
+Standard
 
-| Model | Input | Output | Cached input |
-| --- | --- | --- | --- |
-| gpt-rosalind-research | $5.00 | $25.00 | $0.50 |
-| gpt-rosalind-discovery | $5.00 | $25.00 | $0.50 |
+### Grouped Pricing Table data
 
-Multimodal models
+| Category | Model | Input | Output | Cached input | 30m write | 12h write |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cyber - Trusted Access: [Daybreak](https://openai.com/daybreak/) | gpt-6-cyber (short context) | $20.00 | $100.00 | $2.00 | $25.00 | $50.00 |
+| Cyber - Trusted Access: [Daybreak](https://openai.com/daybreak/) | gpt-6-cyber (long context) | $40.00 | $150.00 | $4.00 | $50.00 | $100.00 |
+| Life Sciences - Trusted Access: [Rosalind](https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research) | gpt-rosalind-research (short context) | $5.00 | $25.00 | $0.50 | - | - |
+| Life Sciences - Trusted Access: [Rosalind](https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research) | gpt-rosalind-research (long context) | - | - | - | - | - |
+| Healthcare model configurations | gpt-6-luna-healthcare (short context) | $0.10 | $0.50 | $0.01 | $0.125 | $0.25 |
+| Healthcare model configurations | gpt-6-luna-healthcare (long context) | $0.20 | $0.75 | $0.02 | $0.25 | $0.50 |
+
+Fast
+
+### Grouped Pricing Table data
+
+| Category | Model | Input | Output | Cached input |
+| --- | --- | --- | --- | --- |
+| Healthcare model configurations | gpt-6-luna-healthcare (short context) | $0.20 | $1.00 | $0.02 |
+
+<a id="built-in-tools"></a>
 """
-    entries = updater.parse_life_sciences_models(markdown)
-    assert len(entries) == 2
-    for entry in entries:
-        assert entry["input_per_1m"] == 5.0
-        assert entry["output_per_1m"] == 25.0
-        assert entry["cached_input_per_1m"] == 0.5
-        assert entry["required_approval"] is True
+
+
+def test_specialized_models_come_from_the_standard_grouped_table():
+    entries = {
+        model["model_id"]: model
+        for model in updater.parse_specialized_models(SPECIALIZED_MARKDOWN)
+    }
+    assert set(entries) == {
+        "gpt-6-cyber",
+        "gpt-rosalind-research",
+        "gpt-6-luna-healthcare",
+    }
+    cyber = entries["gpt-6-cyber"]
+    assert cyber["input_per_1m"] == 20.0
+    assert cyber["output_per_1m"] == 100.0
+    assert cyber["cached_input_per_1m"] == 2.0
+    assert cyber["long_input_per_1m"] == 40.0
+    assert cyber["long_output_per_1m"] == 150.0
+    assert cyber["long_cached_input_per_1m"] == 4.0
+    assert cyber["required_approval"] is True
+    assert cyber["access_program_url"] == "https://openai.com/daybreak/"
+    research = entries["gpt-rosalind-research"]
+    assert research["input_per_1m"] == 5.0
+    assert research["output_per_1m"] == 25.0
+    assert research["cached_input_per_1m"] == 0.5
+    assert "long_input_per_1m" not in research
+    assert research["required_approval"] is True
+    healthcare = entries["gpt-6-luna-healthcare"]
+    # Standard rates, not the Fast tab's premium rates.
+    assert healthcare["input_per_1m"] == 0.1
+    assert healthcare["output_per_1m"] == 0.5
+    assert healthcare["required_approval"] is False
+
+
+def test_specialized_pricing_fills_models_with_pages(tmp_path, monkeypatch):
+    catalog = tmp_path / "openai.json"
+    catalog.write_text('{"models": []}\n', encoding="utf-8")
+    monkeypatch.setattr(updater, "DATA", catalog)
+    monkeypatch.setattr(updater, "ROOT", tmp_path)
+    index = "- [GPT-6 Cyber](/api/docs/models/gpt-6-cyber.md)\n"
+    monkeypatch.setattr(
+        updater,
+        "fetch",
+        lambda url: index if url == updater.MODELS_URL else SPECIALIZED_MARKDOWN,
+    )
+    monkeypatch.setattr(
+        updater,
+        "detail",
+        lambda path: {"model_id": "gpt-6-cyber", "extra": {}},
+    )
+    updater.main()
+    models = json.loads(catalog.read_text(encoding="utf-8"))["models"]
+    cyber = next(m for m in models if m["model_id"] == "gpt-6-cyber")
+    assert cyber["pricing"] == {
+        "input_per_1m": 20.0,
+        "output_per_1m": 100.0,
+        "currency": "USD",
+        "long_input_per_1m": 40.0,
+        "long_output_per_1m": 150.0,
+        "prompt_length_threshold_tokens": 272000,
+    }
+    assert cyber["extra"]["cached_input_per_1m"] == 2.0
+    assert cyber["extra"]["long_cached_input_per_1m"] == 4.0
+    # The page-backed record is not duplicated as a pricing-only record.
+    assert [m["model_id"] for m in models].count("gpt-6-cyber") == 1
 
 
 def test_missing_price_table_does_not_erase_known_rate(tmp_path, monkeypatch):

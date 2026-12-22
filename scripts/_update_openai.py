@@ -36,8 +36,7 @@ PRICING_URL = "https://developers.openai.com/api/docs/pricing.md"
 # <=272K input tokens. Long context: >272K input tokens."
 LONG_CONTEXT_THRESHOLD_TOKENS = 272_000
 BASE = "https://developers.openai.com"
-LIFE_SCIENCES_SOURCE = PRICING_URL.removesuffix(".md")
-LIFE_SCIENCES_ACCESS_URL = "https://help.openai.com/en/articles/20001193-gpt-rosalind-for-life-sciences-research"
+SPECIALIZED_SOURCE = PRICING_URL.removesuffix(".md")
 ENDPOINT = {
     "base_url": "https://api.openai.com/v1",
     "protocol": "openai-compatible",
@@ -358,58 +357,139 @@ def prices(markdown: str) -> dict[str, tuple[float, float]]:
     }
 
 
-def parse_life_sciences_models(markdown: str) -> list[dict]:
-    """Parse Rosalind models from the dedicated official pricing section.
+def _plain_cell(cell: str) -> str:
+    """Strip HTML anchors/tags and markdown links from a table cell."""
+    text = re.sub(r"<[^>]+>", "", cell)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    return " ".join(text.split())
 
-    Rosalind model pages do not exist in the all-models index; use the
-    separately labeled columns in the current life-sciences pricing table.
+
+def parse_specialized_models(markdown: str) -> list[dict]:
+    """Parse the Specialized models grouped pricing table (Standard tab).
+
+    These models have no pages in the all-models index; the pricing page
+    is their only official listing.  Rows are grouped by category and
+    carry separate short/long context rates.  Only the Standard table is
+    read: the section is cut at the Fast tab, like the main tables.
     """
     section_match = re.search(
-        r"(?ims)^Life sciences models[ \t]*\r?\n(.*?)(?=^Multimodal models[ \t]*$|\Z)",
+        r"(?ims)^Specialized models[ \t]*\r?\n(.*?)(?=^<a id=\"built-in-tools\"|\Z)",
         markdown,
     )
     if not section_match:
         return []
 
     section = section_match.group(1)
-    approval_required = bool(
-        re.search(r"Access is limited to approved", section, re.IGNORECASE)
-    )
-    access_link = re.search(
-        r"\[trusted-access program\]\((https?://[^)]+)\)",
-        section,
-        re.IGNORECASE,
-    )
-    models = []
-    for model_id, rates in parse_pricing_table(section).items():
-        if not re.fullmatch(r"gpt-rosalind-[a-z0-9-]+", model_id, re.IGNORECASE):
+    # The Fast tab repeats the table at premium rates; Standard only.
+    section = re.split(r"(?m)^Fast[ \t]*\r?$", section, maxsplit=1)[0]
+
+    def rate_at(row: list[str], index: int) -> float | None:
+        value = row[index].strip().replace(",", "")
+        match = re.match(r"^\$?\s*(\d+(?:\.\d+)?)", value)
+        return float(match.group(1)) if match else None
+
+    models: dict[str, dict] = {}
+    header: dict[str, int] = {}
+    columns_count = 0
+    for line in section.splitlines():
+        stripped = line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            if stripped:
+                header = {}
             continue
-        if "cached_input_per_1m" not in rates:
+        columns = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if len(columns) < 3:
             continue
-        models.append(
+        if _plain_cell(columns[0]).casefold() == "category":
+            normalized = [
+                re.sub(r"[^a-z ]", " ", _plain_cell(value).lower()).strip()
+                for value in columns
+            ]
+            header = {}
+            for index, value in enumerate(normalized):
+                if value == "model":
+                    header["model"] = index
+                elif "cached" in value and "input" in value:
+                    header.setdefault("cached_input_per_1m", index)
+                elif "input" in value:
+                    header.setdefault("input_per_1m", index)
+                elif "output" in value:
+                    header.setdefault("output_per_1m", index)
+            columns_count = len(columns)
+            continue
+        if not all(key in header for key in ("model", "input_per_1m", "output_per_1m")):
+            continue
+        if len(columns) != columns_count:
+            continue
+
+        model_cell = _plain_cell(columns[header["model"]])
+        tier_match = re.match(r"^(.*?)\s*\((short|long) context\)\s*$", model_cell)
+        if tier_match:
+            model_id, tier = tier_match.group(1), tier_match.group(2)
+        else:
+            model_id, tier = model_cell, "short"
+        model_id = model_id.strip("` ")
+        input_rate = rate_at(columns, header["input_per_1m"])
+        output_rate = rate_at(columns, header["output_per_1m"])
+        if not model_id or input_rate is None or output_rate is None:
+            continue
+        category_cell = columns[0]
+        category = _plain_cell(category_cell)
+        link = re.search(r"\]\((https?://[^)]+)\)", category_cell)
+        entry = models.setdefault(
+            model_id,
             {
                 "model_id": model_id,
-                **rates,
-                "required_approval": approval_required,
-                "access_program_url": (
-                    access_link.group(1)
-                    if access_link
-                    else LIFE_SCIENCES_ACCESS_URL if approval_required else None
-                ),
-            }
+                "category": category,
+                "required_approval": "trusted access" in category.casefold(),
+                "access_program_url": link.group(1) if link else None,
+            },
         )
-    return models
+        prefix = "" if tier == "short" else "long_"
+        entry[f"{prefix}input_per_1m"] = input_rate
+        entry[f"{prefix}output_per_1m"] = output_rate
+        if "cached_input_per_1m" in header:
+            cached_rate = rate_at(columns, header["cached_input_per_1m"])
+            if cached_rate is not None:
+                entry[f"{prefix}cached_input_per_1m"] = cached_rate
+    return [
+        model
+        for model in models.values()
+        if "input_per_1m" in model and "output_per_1m" in model
+    ]
 
 
-def life_sciences_catalog_entry(model: dict, previous: dict | None = None) -> dict:
-    """Create/update a pricing-only Rosalind record without guessing capabilities."""
+def _specialized_display_name(model_id: str) -> str:
+    """Derive a display name from the model id, as the page names them."""
+    if model_id.startswith("gpt-rosalind-"):
+        return (
+            "GPT-Rosalind "
+            + model_id.removeprefix("gpt-rosalind-").replace("-", " ").title()
+        )
+    if model_id.endswith("-rosalind"):
+        return (
+            "GPT-"
+            + model_id.removesuffix("-rosalind").removeprefix("gpt-")
+            + " Rosalind"
+        )
+    name = model_id
+    suffix = ""
+    if name.endswith("-law"):
+        name, suffix = name[: -len("-law")], " for Law"
+    tokens = name.split("-")
+    head = "GPT-" + tokens[1] if len(tokens) > 1 else "GPT"
+    tail = " ".join("API" if token == "api" else token.title() for token in tokens[2:])
+    return head + (f" {tail}" if tail else "") + suffix
+
+
+def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict:
+    """Create/update a pricing-only specialized record without guessing capabilities."""
     entry = dict(previous or {})
     entry.update(
         {
             "provider": "openai",
             "model_id": model["model_id"],
-            "display_name": "GPT-Rosalind "
-            + model["model_id"].removeprefix("gpt-rosalind-").replace("-", " ").title(),
+            "display_name": _specialized_display_name(model["model_id"]),
             "context_window": entry.get("context_window", 0),
             "max_output_tokens": entry.get("max_output_tokens", 0),
             "input_modalities": entry.get("input_modalities", ["text"]),
@@ -445,12 +525,15 @@ def life_sciences_catalog_entry(model: dict, previous: dict | None = None) -> di
     extra = dict(entry.get("extra") or {})
     extra.update(
         {
-            "source": LIFE_SCIENCES_SOURCE,
+            "source": SPECIALIZED_SOURCE,
             "spec_status": "pricing_only",
-            "required_approval": model["required_approval"],
-            "cached_input_per_1m": model["cached_input_per_1m"],
+            "category": model["category"],
         }
     )
+    if "cached_input_per_1m" in model:
+        extra["cached_input_per_1m"] = model["cached_input_per_1m"]
+    if model["required_approval"]:
+        extra["required_approval"] = True
     if model["access_program_url"]:
         extra["access_program_url"] = model["access_program_url"]
     entry["extra"] = extra
@@ -508,7 +591,23 @@ def main() -> None:
     index = fetch(MODELS_URL)
     pricing_markdown = fetch(PRICING_URL)
     pricing = parse_pricing_table(standard_pricing_section(pricing_markdown))
-    life_sciences_models = parse_life_sciences_models(pricing_markdown)
+    specialized_models = parse_specialized_models(pricing_markdown)
+    for model in specialized_models:
+        pricing.setdefault(
+            model["model_id"],
+            {
+                key: model[key]
+                for key in (
+                    "input_per_1m",
+                    "output_per_1m",
+                    "cached_input_per_1m",
+                    "long_input_per_1m",
+                    "long_output_per_1m",
+                    "long_cached_input_per_1m",
+                )
+                if key in model
+            },
+        )
     links, deprecated_paths = parse_model_index(index)
     current = json.loads(DATA.read_text(encoding="utf-8"))
     current_by_id = {m.get("model_id"): m for m in current.get("models", [])}
@@ -600,20 +699,13 @@ def main() -> None:
         seen.add(mid)
     pages_discovered = len(seen)
     updated_by_id = {entry.get("model_id"): i for i, entry in enumerate(updated)}
-    for model in life_sciences_models:
+    for model in specialized_models:
         mid = model["model_id"]
-        index_in_updated = updated_by_id.get(mid)
-        previous = (
-            updated[index_in_updated]
-            if index_in_updated is not None
-            else current_by_id.get(mid)
-        )
-        entry = life_sciences_catalog_entry(model, previous)
-        if index_in_updated is None:
-            updated_by_id[mid] = len(updated)
-            updated.append(entry)
-        else:
-            updated[index_in_updated] = entry
+        if mid in updated_by_id:
+            continue
+        entry = specialized_catalog_entry(model, current_by_id.get(mid))
+        updated_by_id[mid] = len(updated)
+        updated.append(entry)
         seen.add(mid)
     for old in current.get("models", []):
         if old.get("model_id") not in seen:
@@ -624,7 +716,7 @@ def main() -> None:
     DATA.write_bytes(payload.replace("\n", "\r\n").encode("utf-8"))
     print(
         f"openai.json: {len(updated)} models; discovered {pages_discovered} official "
-        f"model pages and {len(life_sciences_models)} life-sciences pricing entries"
+        f"model pages and {len(specialized_models)} specialized pricing entries"
     )
 
 
