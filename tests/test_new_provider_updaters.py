@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
-from io import BytesIO
 import json
 import sys
 import types
+from io import BytesIO
 from pathlib import Path
 from urllib.error import URLError
 
@@ -478,7 +478,12 @@ def test_vertex_ai_catalog_covers_official_gemini_model_pages():
         assert row["output_modalities"] == spec["output_modalities"], model_id
         assert row["extra"]["vertex_model_page_source"] == spec["source"], model_id
 
-    assert rows["gemini-3.8-flash-cyber"]["pricing"] is None
+    assert rows["gemini-3.8-flash-cyber"]["pricing"] == {
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "currency": "USD",
+        "cache_read_per_1m": 0.15,
+    }
     assert rows["gemini-live-2.5-flash-native-audio"]["context_window"] == 131_072
     assert rows["gemini-3.5-transcribe"]["context_window"] == 0
     assert rows["gemini-3.5-transcribe"]["input_modalities"] == ["audio"]
