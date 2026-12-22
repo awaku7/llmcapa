@@ -1432,10 +1432,7 @@ def bedrock_reasoning_detail(model: dict) -> dict | None:
                 default_on=True,
                 effort_default="medium",
             )
-        elif any(
-            part in model_id
-            for part in ("opus-5", "sonnet-5-5", "sonnet-5", "haiku-5-5")
-        ):
+        elif any(part in model_id for part in ("opus-5", "sonnet-5-5", "haiku-5-5")):
             # Disabling works only at effort high or below.
             detail.update(
                 forms=["adaptive"],
@@ -1443,6 +1440,19 @@ def bedrock_reasoning_detail(model: dict) -> dict | None:
                 default_on=True,
                 effort_default="medium" if "haiku-5-5" in model_id else "high",
                 extra={"disable_condition": "effort_up_to_high"},
+            )
+        elif "sonnet-5" in model_id:
+            # The Sonnet 5 model card states thinking can be turned off
+            # with the "disabled" type, and the Bedrock thinking
+            # configuration table lists Sonnet 5's "disabled" as
+            # "Thinking off" with no effort condition -- unlike Opus 5
+            # and Haiku 5.5 above, whose disable only works at effort
+            # high or below.
+            detail.update(
+                forms=["adaptive"],
+                can_disable=True,
+                default_on=True,
+                effort_default="high",
             )
         elif "opus-4-7" in model_id or "opus-4-8" in model_id:
             detail.update(

@@ -85,6 +85,41 @@ COMPACTION_THRESHOLD_SOURCE = (
 COMPACTION_ON_DEMAND_SOURCE = (
     "https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand"
 )
+
+THINKING_CONFIGURATION_SOURCE = (
+    "https://platform.claude.com/docs/en/build-with-claude/"
+    "thinking/reference/configuration"
+)
+
+# Whether a model accepts the "enabled" (manual budget) thinking type,
+# from the "Thinking types by model" table on the official thinking
+# configuration page (checked 2026-12-22). The table answers a 400 error
+# for "enabled" on every listed model except Opus 4.6, Sonnet 4.6,
+# Opus 4.5 and Haiku 4.5, where the type is Extended (deprecated on the
+# 4.6 pair). The table's Mythos Preview row has no catalog record and is
+# omitted. Models the table does not list are absent here, and the
+# reconcile below leaves their records untouched.
+THINKING_BUDGET_SUPPORTED: dict[str, bool] = {
+    "claude-fable-5": False,
+    "claude-fable-5-1": False,
+    "claude-fable-5-2": False,
+    "claude-mythos-5": False,
+    "claude-mythos-5-1": False,
+    "claude-mythos-5-2": False,
+    "claude-opus-5": False,
+    "claude-opus-5-5": False,
+    "claude-opus-5-6": False,
+    "claude-sonnet-5": False,
+    "claude-sonnet-5-5": False,
+    "claude-sonnet-5-6": False,
+    "claude-haiku-5-5": False,
+    "claude-opus-4-8": False,
+    "claude-opus-4-7": False,
+    "claude-opus-4-6": True,
+    "claude-sonnet-4-6": True,
+    "claude-opus-4-5": True,
+    "claude-haiku-4-5": True,
+}
 _EFFORT_BASE_VALUES = ("low", "medium", "high")
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
@@ -691,7 +726,26 @@ def _template(row: dict) -> dict:
     _reconcile_opus_45(model)
     _reconcile_fable_52(model)
     _reconcile_opus_sonnet_56(model)
+    _reconcile_thinking_types(model)
     return model
+
+
+def _reconcile_thinking_types(model: dict) -> None:
+    """Align the manual-budget flag with the official thinking-types table.
+
+    The generic template defaults every model to manual-budget support,
+    and the pricing-refresh merge in build() re-applies that default, but
+    the official table rejects the "enabled" type on most current models.
+    For a model the table lists, force the flag to the table's answer and
+    drop the budget range that travels with it when the type is rejected;
+    models the table does not list keep whatever they already carry.
+    """
+    supported = THINKING_BUDGET_SUPPORTED.get(str(model.get("model_id", "")))
+    if supported is None:
+        return
+    model["supports_thinking_budget"] = supported
+    if not supported:
+        model.pop("thinking_budget_values", None)
 
 
 def _reconcile_opus_45(model: dict) -> None:
@@ -972,6 +1026,7 @@ def build() -> list[dict]:
         _reconcile_opus_45(model)
         _reconcile_fable_52(model)
         _reconcile_opus_sonnet_56(model)
+        _reconcile_thinking_types(model)
 
     # Apply the current official Computer Use model/tool-version matrix after
     # the pricing refresh. This keeps the specialized capability from being

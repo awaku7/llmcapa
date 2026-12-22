@@ -1175,8 +1175,16 @@ def test_bedrock_reasoning_detail_derivations():
         assert detail56["default_on"] is True
         assert detail56["effort_default"] == "medium"
     assert detail("anthropic.claude-sonnet-5-5")["can_disable"] is True
+    # Opus 5 and Haiku 5.5 can disable only at effort high or below.
+    for model_id in ("anthropic.claude-opus-5", "anthropic.claude-haiku-5-5"):
+        conditioned = detail(model_id)
+        assert conditioned["can_disable"] is True
+        assert conditioned["extra"] == {"disable_condition": "effort_up_to_high"}
+    # Sonnet 5's card and the Bedrock thinking table state its "disabled"
+    # type turns thinking off with no effort condition.
     sonnet5 = detail("anthropic.claude-sonnet-5")
-    assert sonnet5["extra"] == {"disable_condition": "effort_up_to_high"}
+    assert sonnet5["can_disable"] is True
+    assert "extra" not in sonnet5
     budget_only = detail("anthropic.claude-haiku-4-5")
     assert budget_only["forms"] == ["budget"]
     # Budget-only models have no documented Converse passthrough.
@@ -1208,6 +1216,9 @@ def test_amazon_catalog_reasoning_detail():
     assert opus48["reasoning_detail"]["forms"] == ["adaptive"]
     assert opus48["supports_thinking_budget"] is False
     assert by_id["anthropic.claude-haiku-4-5"]["supports_thinking_budget"] is True
+    sonnet5_detail = by_id["anthropic.claude-sonnet-5"]["reasoning_detail"]
+    assert sonnet5_detail["can_disable"] is True
+    assert "extra" not in sonnet5_detail
     assert (
         by_id["anthropic.claude-fable-5-2"]["reasoning_detail"]["can_disable"] is False
     )
