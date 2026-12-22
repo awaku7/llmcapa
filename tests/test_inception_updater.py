@@ -103,38 +103,49 @@ def test_page_entry_handles_decides_documented_json_format() -> None:
     assert decide["supports_vision"] is True
 
 
-def test_page_entry_can_explicitly_omit_redundant_list_pricing() -> None:
+def test_page_entry_mercury_25_derives_tracked_list_pricing() -> None:
     rows = _roster()
-    entry = _update_inception._page_entry(
-        next(row for row in rows if row["model_id"] == "mercury-2.5"),
-        "2026-12-20",
-    )
+    row = next(row for row in rows if row["model_id"] == "mercury-2.5")
+    entry = _update_inception._page_entry(row, "2026-12-20")
     assert entry["pricing"] == {
         "input_per_1m": 0.2,
         "cached_input_per_1m": 0.02,
         "output_per_1m": 0.75,
         "currency": "USD",
     }
-    assert "list_pricing" not in entry["extra"]
+    # The roster publishes Mercury 2.5's rates without a sale marker, so
+    # the page path derives the same list pricing and status the chat
+    # path derives from the API's rates; the fields must not depend on
+    # which source listed the model.
+    assert entry["extra"]["list_pricing"] == {
+        "input_per_1m": 0.2,
+        "cached_input_per_1m": 0.02,
+        "output_per_1m": 0.75,
+        "currency": "USD",
+    }
+    assert entry["extra"]["pricing_status"] == "standard"
     assert entry["extra"]["officially_enumerated_billing_fields"] == [
         "list_pricing",
         "pricing_status",
         "pricing_source",
     ]
 
+    discounted = _update_inception._page_entry(
+        {**row, "pricing": {"input": 0.10, "cached_input": 0.01, "output": 0.50}},
+        "2026-12-20",
+    )
+    assert discounted["extra"]["list_pricing"]["input_per_1m"] == 0.2
+    assert discounted["extra"]["pricing_status"] == "promotional"
+
+    # A page-derived record now validates against a chat-derived previous
+    # record without losing the tracked billing fields.
     previous = {
         "models": [
             {
                 **entry,
                 "extra": {
                     **entry["extra"],
-                    "list_pricing": {
-                        "input_per_1m": 0.2,
-                        "cached_input_per_1m": 0.02,
-                        "output_per_1m": 0.75,
-                        "currency": "USD",
-                    },
-                    "pricing_status": "standard",
+                    "official_spec_refresh": "parsed_official_api",
                 },
             }
         ]
