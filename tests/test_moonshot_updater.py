@@ -175,16 +175,38 @@ def test_build_derives_the_pricing_table_roster():
     assert code["input_modalities"] == ["text"]
 
 
-def test_build_fails_when_a_priced_model_is_unlisted():
+def test_pricing_table_is_authoritative_for_model_roster():
+    pricing = PRICING_HTML + (
+        "[`kimi-k3.2-flash`,`$1.00 / MTok`,`$4.00 / MTok`,`$0.10 / MTok`]"
+    )
+    rows = {
+        row["model_id"]: row
+        for row in updater.build(
+            pricing_html=pricing,
+            pricing_markdown=PRICING_MARKDOWN,
+            models_markdown=MODELS_MARKDOWN,
+            thinking_markdown=THINKING_MARKDOWN,
+            vision_markdown=VISION_MARKDOWN,
+        )
+    }
+    assert "kimi-k3.2-flash" in rows
+    assert rows["kimi-k3.2-flash"]["pricing"]["input_per_1m"] == 1.0
+
+
+def test_priced_model_missing_from_model_list_is_kept():
     models = MODELS_MARKDOWN.replace("`kimi-k2.6`", "`kimi-k2.6-x`")
-    with pytest.raises(ValueError):
-        updater.build(
+    rows = {
+        row["model_id"]: row
+        for row in updater.build(
             pricing_html=PRICING_HTML,
             pricing_markdown=PRICING_MARKDOWN,
             models_markdown=models,
             thinking_markdown=THINKING_MARKDOWN,
             vision_markdown=VISION_MARKDOWN,
         )
+    }
+    assert "kimi-k2.6" in rows
+    assert rows["kimi-k2.6"]["pricing"]["input_per_1m"] == 0.95
 
 
 def test_catalog_matches_the_derivation_shape():
@@ -198,11 +220,13 @@ def test_catalog_matches_the_derivation_shape():
         "kimi-k3.1-pro",
         "kimi-k3.1-pro-highspeed",
         "kimi-k3",
+        "kimi-k3.2-flash",
         "kimi-k2.7-code",
         "kimi-k2.7-code-highspeed",
         "kimi-k2.6",
     }
     assert rows["kimi-k3"]["pricing"]["input_per_1m"] == 3.0
+    assert rows["kimi-k3.2-flash"]["pricing"]["input_per_1m"] == 0.3
     assert rows["kimi-k3.1-pro"]["reasoning_effort_values"] == [
         "low",
         "high",
