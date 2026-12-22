@@ -183,3 +183,54 @@ def test_apply_updates_long_context_only_when_already_tracked():
     )
     assert updater.apply_vertex_pricing(untracked, derived) is True
     assert "long_context_input_per_1m" not in untracked["extra"]
+
+
+def _footnote_page(marker):
+    # The shape of the real Gemini 4 table: the cache write cells carry an
+    # asterisk marker and a footnote after the table dates those rates.
+    return f"""
+<html><body>
+<h2>Gemini 4</h2>
+<table>
+<tr><th>Model</th><th>Type</th><th>Region</th>
+<th>Price (/1M tokens)</th>
+<th>Price (/1M tokens) * Cache read</th>
+<th>Price (/1M tokens) Cache write</th></tr>
+<tr><td>Gemini 4 Neon</td><td>Input (text, image, video, audio)</td>
+<td>Global</td><td>$3.00</td><td>$0.15</td><td>$3.75 {marker}</td></tr>
+<tr><td></td><td>Text output (response and reasoning)</td>
+<td>Global</td><td>$15.00</td><td>$15.00</td><td>$15.00</td></tr>
+<tr><td>Gemini 4 Hydrogen</td><td>Input (text, image, video, audio)</td>
+<td>Global</td><td>$1.50</td><td>$0.075</td><td>$1.875 {marker}</td></tr>
+<tr><td></td><td>Text output (response and reasoning)</td>
+<td>Global</td><td>$7.50</td><td>$7.50</td><td>$7.50</td></tr>
+</table>
+<p>{marker} Pricing for cache write effective January 12, 2027</p>
+</body></html>
+"""
+
+
+def test_cache_write_footnote_in_future_drops_cache_write():
+    # "***" footnote: the cache write rates take effect January 12, 2027,
+    # so a run before that date must not record them as current pricing.
+    derived = updater.parse_vertex_pricing_page(
+        _footnote_page("***"), today=date(2026, 12, 22)
+    )
+    assert derived["gemini-4-neon"]["pricing"] == {
+        "input_per_1m": 3.0,
+        "output_per_1m": 15.0,
+        "currency": "USD",
+        "cache_read_per_1m": 0.15,
+    }
+    assert "cache_write_per_1m" not in derived["gemini-4-hydrogen"]["pricing"]
+
+
+def test_cache_write_footnote_applies_from_its_effective_date():
+    # "**" footnote variant: the day before the effective date the rates
+    # are still future rates; on the date itself they are in effect.
+    page = _footnote_page("**")
+    before = updater.parse_vertex_pricing_page(page, today=date(2027, 1, 11))
+    assert "cache_write_per_1m" not in before["gemini-4-neon"]["pricing"]
+    on = updater.parse_vertex_pricing_page(page, today=date(2027, 1, 12))
+    assert on["gemini-4-neon"]["pricing"]["cache_write_per_1m"] == 3.75
+    assert on["gemini-4-hydrogen"]["pricing"]["cache_write_per_1m"] == 1.875

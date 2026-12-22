@@ -122,10 +122,12 @@ def _pricing_cell_text(chunks: list[str]) -> str:
 
 
 class _PricingPageParser(HTMLParser):
-    """Collect H2/H3 headings and tables from the pricing page HTML.
+    """Collect H2/H3 headings, tables and paragraphs from the pricing page.
 
-    Events are ("h2", title), ("h3", title) and ("table", rows), where each
-    row is a list of cell texts and the first row of a table is its header.
+    Events are ("h2", title), ("h3", title), ("table", rows) and
+    ("p", text), where each table row is a list of cell texts and the
+    first row of a table is its header. Paragraphs are only collected
+    outside tables, where the page puts its table footnotes.
     """
 
     def __init__(self) -> None:
@@ -135,6 +137,7 @@ class _PricingPageParser(HTMLParser):
         self._table: list | None = None
         self._row: list | None = None
         self._cell: list | None = None
+        self._para: list | None = None
 
     def handle_starttag(self, tag, attrs):
         if self._cell is not None:
@@ -149,6 +152,13 @@ class _PricingPageParser(HTMLParser):
             self._cell = []
         elif tag == "br" and self._cell is not None:
             self._cell.append(" ")
+        elif (
+            tag == "p"
+            and self._table is None
+            and self._heading is None
+            and self._para is None
+        ):
+            self._para = []
 
     def handle_endtag(self, tag):
         if self._heading is not None and tag == self._heading[0]:
@@ -164,12 +174,36 @@ class _PricingPageParser(HTMLParser):
         elif tag == "table" and self._table is not None:
             self.events.append(("table", self._table))
             self._table = None
+        elif tag == "p" and self._para is not None:
+            self.events.append(("p", _pricing_cell_text(self._para)))
+            self._para = None
 
     def handle_data(self, data):
         if self._cell is not None:
             self._cell.append(data)
         elif self._heading is not None:
             self._heading[1].append(data)
+        elif self._para is not None:
+            self._para.append(data)
+
+
+def _attach_cache_write_dates(items: list) -> list:
+    """Pair each table with the cache-write effective date governing it.
+
+    A dated cache-write footnote applies to the tables it follows within
+    its block (the page repeats table + footnote per tab panel). Tables
+    no such footnote follows get None.
+    """
+    tables: list = []
+    pending: list = []
+    for kind, payload in items:
+        if kind == "table":
+            pending.append(payload)
+        else:
+            tables.extend((rows, payload) for rows in pending)
+            pending = []
+    tables.extend((rows, None) for rows in pending)
+    return tables
 
 
 def _pricing_blocks(events: list):
@@ -177,27 +211,33 @@ def _pricing_blocks(events: list):
 
     Most sections form one block under their H2 heading. "Other Google
     models" is a collection of unrelated per-model tables, so each of its
-    H3 subsections becomes its own block.
+    H3 subsections becomes its own block. Each yielded table is paired
+    with the effective date of the cache-write footnote that follows it
+    in the block (see _attach_cache_write_dates), or None.
     """
     h2 = None
     block_key = None
-    tables: list = []
+    items: list = []
     for kind, payload in events:
         if kind == "h2":
             if block_key is not None:
-                yield block_key, tables
+                yield block_key, _attach_cache_write_dates(items)
             h2 = payload
             block_key = h2 if h2 in VERTEX_PRICING_SECTIONS else None
-            tables = []
+            items = []
         elif kind == "h3" and h2 == "Other Google models":
             if block_key is not None:
-                yield block_key, tables
+                yield block_key, _attach_cache_write_dates(items)
             block_key = f"Other Google models: {payload}"
-            tables = []
+            items = []
         elif kind == "table" and block_key is not None:
-            tables.append(payload)
+            items.append(("table", payload))
+        elif kind == "p" and block_key is not None:
+            note_date = _cache_write_effective_date(payload)
+            if note_date is not None:
+                items.append(("cache_write_from", note_date))
     if block_key is not None:
-        yield block_key, tables
+        yield block_key, _attach_cache_write_dates(items)
 
 
 def _split_top_level_commas(text: str) -> list[str]:
@@ -228,6 +268,22 @@ _MONTH_DATE = r"([A-Za-z]+ \d{1,2}, \d{4})"
 
 def _parse_pricing_date(text: str) -> date:
     return datetime.strptime(text, "%B %d, %Y").date()
+
+
+_CACHE_WRITE_FOOTNOTE = re.compile(
+    r"\*+\s*pricing for cache write effective\s+" + _MONTH_DATE, re.IGNORECASE
+)
+
+
+def _cache_write_effective_date(text: str) -> date | None:
+    """Read a "Pricing for cache write effective <date>" footnote, if any.
+
+    The pricing page marks not-yet-effective cache write rates with an
+    asterisk footnote ("*** Pricing for cache write effective January 12,
+    2027"); the returned date is when those rates take effect.
+    """
+    match = _CACHE_WRITE_FOOTNOTE.search(text)
+    return _parse_pricing_date(match.group(1)) if match else None
 
 
 def _pricing_model_variants(cell: str) -> list[tuple[str, date | None, date | None]]:
@@ -349,13 +405,21 @@ def _classify_pricing_type(type_label: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _pricing_table_entries(headers: list[str], rows: list[list[str]]) -> dict:
+def _pricing_table_entries(
+    headers: list[str],
+    rows: list[list[str]],
+    cache_write_from: date | None = None,
+    today: date | None = None,
+) -> dict:
     """Parse one model pricing table into raw per-variant price groups.
 
     Returns {(model_id, effective_from, effective_until): entry} where an
     entry holds the Global price cells grouped by input/output kind.
     Priority and Flex/Batch tab tables label themselves in their price
     headers and are skipped; the Standard table is the catalog's rate.
+    When the table's footnote dates its cache write rates after `today`,
+    those values are dropped: they are not in effect yet, so the caller
+    keeps whatever cache write pricing (if any) it already holds.
     """
     lowered = [header.strip().lower() for header in headers]
     if "type" not in lowered:
@@ -403,6 +467,12 @@ def _pricing_table_entries(headers: list[str], rows: list[list[str]]) -> dict:
                 variant, {"inputs": {}, "outputs": {}, "threshold": threshold}
             )
             entry[group].setdefault(kind, {})[region] = values
+    if cache_write_from is not None and today is not None and today < cache_write_from:
+        for entry in entries.values():
+            for group in (entry["inputs"], entry["outputs"]):
+                for kinds in group.values():
+                    for values in kinds.values():
+                        values.pop("cache_write", None)
     return entries
 
 
@@ -473,7 +543,9 @@ def parse_vertex_pricing_page(page_html: str, today: date | None = None) -> dict
     same table signature, so only the first table per signature is used),
     Global rates are taken (matching the standard rates recorded for the
     google provider), and dated price rows are resolved against `today`.
-    Models the page does not list are absent from the result.
+    Cache write rates a section footnote dates in the future are not in
+    effect yet and are omitted. Models the page does not list are absent
+    from the result.
     """
     today = today or date.today()
     parser = _PricingPageParser()
@@ -481,14 +553,17 @@ def parse_vertex_pricing_page(page_html: str, today: date | None = None) -> dict
     candidates: dict[str, list] = {}
     for _block, tables in _pricing_blocks(parser.events):
         seen_signatures: set = set()
-        for rows in tables:
+        for rows, cache_write_from in tables:
             if not rows:
                 continue
             signature = tuple(header.strip().lower() for header in rows[0])
             if signature in seen_signatures:
                 continue
             seen_signatures.add(signature)
-            for variant, entry in _pricing_table_entries(rows[0], rows[1:]).items():
+            entries = _pricing_table_entries(
+                rows[0], rows[1:], cache_write_from=cache_write_from, today=today
+            )
+            for variant, entry in entries.items():
                 resolved = _resolve_pricing_entry(entry)
                 if resolved is None:
                     continue
