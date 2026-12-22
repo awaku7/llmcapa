@@ -1421,7 +1421,11 @@ def bedrock_reasoning_detail(model: dict) -> dict | None:
                 default_on=True,
                 effort_default="high",
             )
-        elif "opus-5-5" in model_id:
+        elif any(part in model_id for part in ("opus-5-5", "opus-5-6", "sonnet-5-6")):
+            # The 5.6 model cards state the same adaptive-only control
+            # as Opus 5.5: always on, cannot be disabled, effort default
+            # medium. (Sonnet 5.5 differs: it can stop thinking at
+            # effort high or below, so it stays in the branch below.)
             detail.update(
                 forms=["adaptive"],
                 can_disable=False,

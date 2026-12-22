@@ -690,6 +690,7 @@ def _template(row: dict) -> dict:
     _reconcile_haiku_55(model)
     _reconcile_opus_45(model)
     _reconcile_fable_52(model)
+    _reconcile_opus_sonnet_56(model)
     return model
 
 
@@ -840,6 +841,58 @@ def _reconcile_fable_52(model: dict) -> None:
     model["extra"] = extra
 
 
+def _reconcile_opus_sonnet_56(model: dict) -> None:
+    """Apply Opus/Sonnet 5.6 specifications from Anthropic docs.
+
+    Both models think adaptively and always on: the official thinking
+    configuration table answers a 400 to both the "disabled" and the
+    "enabled" (manual budget) thinking types, and the model pages name
+    effort (default medium) as the depth control. The generic pricing
+    refresh would otherwise keep the template's manual-budget default.
+    """
+    model_id = model.get("model_id")
+    if model_id not in {"claude-opus-5-6", "claude-sonnet-5-6"}:
+        return
+    source = (
+        "https://platform.claude.com/docs/en/models/"
+        + model_id.removeprefix("claude-")
+        + "/overview"
+    )
+    effort_values = ["low", "medium", "high", "xhigh", "max"]
+    model.update(
+        context_window=1_000_000,
+        max_output_tokens=128_000,
+        knowledge_cutoff="2026-10",
+        supports_reasoning=True,
+        supports_reasoning_effort=True,
+        reasoning_effort_values=effort_values,
+        supports_thinking_budget=False,
+        thinking_control={
+            "kind": "effort",
+            "parameter": "output_config.effort",
+            "values": effort_values,
+            "default": "medium",
+            "thinking_type": "adaptive",
+        },
+    )
+    model.pop("thinking_budget_values", None)
+    extra = dict(model.get("extra") or {})
+    extra.update(
+        overview=source,
+        context_window_source=source,
+        context_window_basis="official_model_spec",
+        max_output_tokens_source=source,
+        knowledge_cutoff_source=source,
+        thinking_source=(
+            "https://platform.claude.com/docs/en/build-with-claude/"
+            "thinking/reference/configuration"
+        ),
+        released="2026-12-21",
+        retirement_not_before="2027-12-21",
+    )
+    model["extra"] = extra
+
+
 def build() -> list[dict]:
     """Refresh from Anthropic's live pricing table, retaining existing metadata."""
     discovered = discover_pricing(fetch(SOURCE_PRICING))
@@ -918,6 +971,7 @@ def build() -> list[dict]:
         _reconcile_haiku_55(model)
         _reconcile_opus_45(model)
         _reconcile_fable_52(model)
+        _reconcile_opus_sonnet_56(model)
 
     # Apply the current official Computer Use model/tool-version matrix after
     # the pricing refresh. This keeps the specialized capability from being

@@ -1166,6 +1166,15 @@ def test_bedrock_reasoning_detail_derivations():
     assert fable["default_on"] is True
     assert detail("anthropic.claude-opus-5-5")["can_disable"] is False
     assert detail("anthropic.claude-opus-5-5")["effort_default"] == "medium"
+    # The 5.6 cards state the same adaptive-only control as Opus 5.5 for
+    # both models; Sonnet 5.5 (below) is the one that can stop thinking.
+    for model_id in ("anthropic.claude-opus-5-6", "anthropic.claude-sonnet-5-6"):
+        detail56 = detail(model_id)
+        assert detail56["forms"] == ["adaptive"]
+        assert detail56["can_disable"] is False
+        assert detail56["default_on"] is True
+        assert detail56["effort_default"] == "medium"
+    assert detail("anthropic.claude-sonnet-5-5")["can_disable"] is True
     sonnet5 = detail("anthropic.claude-sonnet-5")
     assert sonnet5["extra"] == {"disable_condition": "effort_up_to_high"}
     budget_only = detail("anthropic.claude-haiku-4-5")
@@ -1202,6 +1211,15 @@ def test_amazon_catalog_reasoning_detail():
     assert (
         by_id["anthropic.claude-fable-5-2"]["reasoning_detail"]["can_disable"] is False
     )
+    for model_id in ("anthropic.claude-opus-5-6", "anthropic.claude-sonnet-5-6"):
+        record56 = by_id[model_id]
+        assert record56["reasoning_detail"]["forms"] == ["adaptive"]
+        assert record56["reasoning_detail"]["can_disable"] is False
+        assert record56["reasoning_detail"]["effort_default"] == "medium"
+        assert record56["supports_thinking_budget"] is False
+        # The 5.6 cards list bedrock-runtime only (no bedrock-mantle).
+        assert record56["extra"]["supported_bedrock_endpoints"] == ["bedrock-runtime"]
+        assert record56["api_surfaces"]["bedrock-runtime"]["messages"] is True
     nova = by_id["amazon.nova-2-lite-v1:0"]
     assert nova["reasoning_effort_values"] == ["low", "medium", "high"]
     assert nova["supports_reasoning_effort"] is True
