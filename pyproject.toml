@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.26,<1.30"]
+requires = ["hatchling>=1.28"]
 build-backend = "hatchling.build"
 
 [project]
@@ -34,9 +34,9 @@ Repository = "https://github.com/awaku7/llmcapa"
 "Bug Tracker" = "https://github.com/awaku7/llmcapa/issues"
 
 [project.optional-dependencies]
-openai = ["tiktoken>=0.5.1"]
-gemini = ["sentencepiece>=0.2.1"]
-all = ["tiktoken>=0.5.1", "sentencepiece>=0.2.1"]
+openai = ["tiktoken>=0.13.0"]
+gemini = ["sentencepiece>=0.2.2"]
+all = ["tiktoken>=0.13.0", "sentencepiece>=0.2.2"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llmcapa"]
