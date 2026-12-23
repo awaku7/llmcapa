@@ -1055,6 +1055,90 @@ def test_sakana_alias_records_mirror_versioned_pricing():
     assert by_id["fugu-max-v2.0"]["pricing"] == pricing["fugu-max-v2.0"]
 
 
+def test_sakana_pricing_table_without_cached_row_stays_in_table():
+    updater = _load_provider_update("sakana")
+    docs = {
+        "get_started": "",
+        "models": "",
+        "pricing": (
+            """Fugu Ultra
+Fixed pricing for
+fugu-ultra-v2.0
+per 1M tokens.
+Token type
+Standard price
+Context > 272K
+Input
+$5
+$10
+Output
+$30
+$45
+Fugu Max
+Fixed pricing per 1M tokens in USD, regardless of context length.
+Token type
+fugu-max-v2.0
+fugu-max-v1.0
+Input
+$1.00
+$2.00
+Output
+$4.50
+$6.00
+Cached input
+$0.10
+$0.25
+"""
+        ),
+    }
+    pricing = updater.parse_pricing(docs, date(2026, 12, 23))
+    assert pricing["fugu-ultra-v2.0"] == {
+        "input_per_1m": 5.0,
+        "output_per_1m": 30.0,
+        "currency": "USD",
+        "long_input_per_1m": 10.0,
+        "long_output_per_1m": 45.0,
+        "prompt_length_threshold_tokens": 272000,
+    }
+    assert pricing["fugu-max-v2.0"]["cached_input_per_1m"] == 0.1
+
+
+def test_sakana_bare_versioned_record_inherits_alias_spec():
+    updater = _load_provider_update("sakana")
+    snapshots = [
+        {"model_id": "fugu-cyber", "display_name": "Fugu Cyber", "owned_by": "sakana"},
+        {
+            "model_id": "fugu-cyber-v1.0",
+            "display_name": "Fugu Cyber V1.0",
+            "owned_by": "sakana",
+        },
+    ]
+    previous = [
+        {
+            "provider": "sakana",
+            "model_id": "fugu-cyber",
+            "display_name": "Fugu Cyber",
+            "context_window": 1000000,
+            "max_output_tokens": 128000,
+            "supports_function_calling": True,
+            "pricing": {"input_per_1m": 6.0, "output_per_1m": 36.0, "currency": "USD"},
+            "aliases": ["fugu-cyber-v1.0"],
+        }
+    ]
+    merged = updater.merge_inventory(
+        snapshots,
+        previous,
+        "2026-12-23",
+        alias_targets={"fugu-cyber": "fugu-cyber-v1.0"},
+    )
+    by_id = {row["model_id"]: row for row in merged}
+    versioned = by_id["fugu-cyber-v1.0"]
+    assert versioned["context_window"] == 1000000
+    assert versioned["supports_function_calling"] is True
+    assert versioned["pricing"]["input_per_1m"] == 6.0
+    assert versioned["display_name"] == "Fugu Cyber V1.0"
+
+
 def test_writer_scraper_reads_public_palmyra_ids_specs_and_prices():
     updater = _load_provider_update("writer")
     docs = {

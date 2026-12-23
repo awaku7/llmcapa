@@ -230,6 +230,8 @@ def _read_pricing_table(
             idx += columns + 1
         elif not rows and idx > header_idx + 6:
             return None
+        elif rows:
+            break
         else:
             idx += 1
     if "Input" not in rows or "Output" not in rows:
@@ -415,6 +417,25 @@ def merge_inventory(
             )
             row["extra"] = extra
             merged.append(row)
+    if alias_targets:
+        by_id = {str(row.get("model_id", "")).casefold(): row for row in merged}
+        for alias, target in alias_targets.items():
+            source = by_id.get(alias)
+            dest = by_id.get(target.casefold())
+            if source is None or dest is None or source is dest:
+                continue
+            bare = (
+                "pricing" not in dest
+                and not dest.get("supports_function_calling")
+                and not dest.get("context_window")
+            )
+            populated = bool(
+                source.get("supports_function_calling") or source.get("pricing")
+            )
+            if bare and populated:
+                for key, value in source.items():
+                    if key not in ("model_id", "display_name", "extra"):
+                        dest[key] = value
     if pricing_by_id:
         for row in merged:
             key = str(row.get("model_id", "")).casefold()
@@ -444,7 +465,10 @@ def update_catalog(
         alias_targets=alias_targets,
     )
     DATA.write_text(
-        json.dumps({**data, "models": models}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(
+            {**data, "models": models}, ensure_ascii=False, separators=(",", ":")
+        )
+        + "\n",
         encoding="utf-8",
     )
     print(
