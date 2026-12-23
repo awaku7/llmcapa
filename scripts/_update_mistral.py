@@ -591,6 +591,21 @@ def main() -> None:
         row = build_row(slug, m, pricing_page=pricing_page)
         old = prev.get(row["model_id"])
         if old:
+            # Some current model cards omit the Input modality row. In that
+            # case build_row() can only use a name heuristic, which may
+            # incorrectly clear previously verified image support (for
+            # example, Mistral 5 Flash/Nano). Retain the bundled modality and
+            # matching capability until the card publishes authoritative data.
+            if m.get("card_in_mods") is None:
+                old_modalities = old.get("input_modalities")
+                if isinstance(old_modalities, list) and old_modalities:
+                    row["input_modalities"] = list(old_modalities)
+                if isinstance(old.get("supports_vision"), bool):
+                    row["supports_vision"] = old["supports_vision"]
+            if m.get("card_reasoning") is None:
+                old_reasoning = old.get("supports_reasoning")
+                if isinstance(old_reasoning, bool):
+                    row["supports_reasoning"] = old_reasoning
             old_ctx = old.get("context_window") or 0
             new_ctx = row.get("context_window") or 0
             if new_ctx == 0 and old_ctx:

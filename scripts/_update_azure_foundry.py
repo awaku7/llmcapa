@@ -80,6 +80,7 @@ _SSR_PRESERVE_FIELDS = (
     "rerank",
     "spatial",
     "azure_type",
+    "azure_lifecycle",
     "regions",
     "aliases",
 )
@@ -90,7 +91,10 @@ def _preserve_curated_fields(
 ) -> None:
     """Retain curated metadata when Azure inventory rows omit the field."""
     for field in _SSR_PRESERVE_FIELDS:
-        if field in previous and (prefer_previous or field not in entry):
+        missing_lifecycle = field == "azure_lifecycle" and not entry.get(field)
+        if field in previous and (
+            prefer_previous or field not in entry or missing_lifecycle
+        ):
             entry[field] = previous[field]
     previous_extra = previous.get("extra")
     upstream_provider = (
@@ -1614,6 +1618,30 @@ def main() -> None:
             print(f"prev limits loaded: {len(_PREV_LIMITS)}")
         except Exception:  # noqa: BLE001
             _PREV_LIMITS = {}
+    # Recover previously curated lifecycle labels if an earlier refresh
+    # replaced them with empty values because the live inventory omitted
+    # lifecycle metadata. The committed catalog is the last known-good source.
+    try:
+        baseline = subprocess.run(
+            ["git", "show", "HEAD:src/llmcapa/data/azure_foundry.json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(WORKDIR),
+        )
+        if baseline.returncode == 0:
+            baseline_models = json.loads(baseline.stdout).get("models", [])
+            for model in baseline_models:
+                model_id = model.get("model_id")
+                if not model_id or not model.get("azure_lifecycle"):
+                    continue
+                previous = _PREV_LIMITS.get(model_id)
+                if previous is not None and not previous.get("azure_lifecycle"):
+                    previous["azure_lifecycle"] = model["azure_lifecycle"]
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
     cat = json.loads(CATALOG.read_text(encoding="utf-8"))
     raw_items = cat.get("items") or []
     previously_confirmed_model_names = {str(name).lower() for name in _PREV_LIMITS}

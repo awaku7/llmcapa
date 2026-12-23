@@ -175,14 +175,23 @@ def test_openrouter_updater_preserves_decision_endpoint_metadata():
     assert cap.decision.extra["upstream_protocol"] == "openai-decisions-v1"
 
 
-def test_together_tev1_is_marked_as_chat_completion_not_decisions_api():
-    payload = json.loads((DATA_DIR / "openrouter.json").read_text(encoding="utf-8"))
-    record = next(
-        item
-        for item in payload["models"]
-        if item["model_id"] == "togethercomputer/tev1-4b-experimental"
-    )
-    cap = Capability.from_dict(record)
+def test_together_tev1_route_maps_to_chat_completions_not_decisions_api():
+    # This route is no longer present in the current OpenRouter catalog.
+    # Exercise its retained route metadata with a synthetic API record
+    # rather than requiring a retired model to remain bundled.
+    raw = {
+        "id": "togethercomputer/tev1-4b-experimental",
+        "name": "Together Computer: Tev1 4B Experimental",
+        "context_length": 32768,
+        "architecture": {
+            "input_modalities": ["text"],
+            "output_modalities": ["decisions"],
+        },
+        "supported_parameters": [],
+        "top_provider": {"context_length": 32768, "max_completion_tokens": 8},
+        "pricing": {"prompt": 0.0, "completion": 0.0},
+    }
+    cap = Capability.from_dict(openrouter_updater.map_model(raw))
 
     assert cap.output_modalities == ["decision"]
     assert cap.decision is not None

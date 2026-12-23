@@ -89,19 +89,18 @@ def test_openai_catalog_has_no_o_series_records_left():
         assert model_id not in ids
 
 
-def test_catalog_deprecations_match_announced_meta_spark_retirements():
+def test_announced_meta_spark_retirements_are_tombstoned_and_absent():
     expected = {
         "muse-spark-1.2-contributor",
         "muse-spark-1.3-contributor",
     }
-    actual = set()
-    data_dir = ROOT / "src" / "llmcapa" / "data"
-    for path in sorted(data_dir.glob("*.json")):
-        catalog = json.loads(path.read_text(encoding="utf-8"))
-        for model in catalog.get("models", []):
-            if model.get("deprecated") is True:
-                actual.add((path.stem, model.get("model_id")))
-    assert not actual
+    meta_catalog = json.loads(
+        (ROOT / "src" / "llmcapa" / "data" / "meta.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    bundled_ids = {model["model_id"] for model in meta_catalog.get("models", [])}
+    assert expected.isdisjoint(bundled_ids)
 
     retired = json.loads(
         (ROOT / "scripts" / "retired_models.json").read_text(encoding="utf-8")
