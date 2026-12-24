@@ -335,7 +335,8 @@ class Registry:
         extra["capability_inheritance"] = provenance
         changes["extra"] = extra
         changes["_missing_capability_fields"] = frozenset(missing)
-        return replace(capability, **changes)
+        inherited = replace(capability, **changes)
+        return expand_endpoints(expand_tool_search(inherited))
 
     @classmethod
     def _resolve_registered_capability(
