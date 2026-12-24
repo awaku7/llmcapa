@@ -150,6 +150,139 @@ def test_specialized_entry_keeps_long_context_rates():
     assert "long_cached_input_per_1m" not in research["extra"]
 
 
+def test_specialized_entry_inherits_unknown_capabilities_from_longest_base_prefix():
+    base = {
+        "provider": "openai",
+        "model_id": "gpt-6.3-astra",
+        "context_window": 1_050_000,
+        "max_output_tokens": 128_000,
+        "input_modalities": ["text", "image", "audio"],
+        "output_modalities": ["text"],
+        "supports_vision": True,
+        "supports_function_calling": True,
+        "supports_responses_api": True,
+        "supports_reasoning": True,
+        "supports_chat_completion": True,
+        "supports_tool_search": True,
+        "pricing": {"input_per_1m": 10.0, "output_per_1m": 50.0},
+        "extra": {"source": "https://example.test/gpt-6.3-astra"},
+    }
+    more_general_base = {
+        "provider": "openai",
+        "model_id": "gpt-6.3",
+        "input_modalities": ["text"],
+        "output_modalities": ["text"],
+    }
+    model = {
+        "model_id": "gpt-6.3-astra-healthcare",
+        "input_per_1m": 8.0,
+        "output_per_1m": 40.0,
+        "long_input_per_1m": 16.0,
+        "long_output_per_1m": 60.0,
+        "category": "Healthcare model configurations",
+        "required_approval": False,
+        "access_program_url": None,
+        "cached_input_per_1m": 0.4,
+    }
+    previous = {
+        "provider": "openai",
+        "model_id": model["model_id"],
+        "context_window": 0,
+        "max_output_tokens": 0,
+        # This was the updater's old placeholder, not verified model metadata.
+        "input_modalities": ["text"],
+        "output_modalities": ["text"],
+        "supports_vision": None,
+        "supports_function_calling": None,
+        "supports_responses_api": None,
+        # An explicitly known value on the derived record must win.
+        "supports_chat_completion": False,
+        "extra": {"spec_status": "pricing_only"},
+    }
+
+    result = updater.specialized_catalog_entry(
+        model,
+        previous,
+        base_models={
+            "gpt-6.3": more_general_base,
+            "gpt-6.3-astra": base,
+        },
+    )
+
+    assert result["model_id"] == model["model_id"]
+    assert result["input_modalities"] == ["text", "image", "audio"]
+    assert result["output_modalities"] == ["text"]
+    assert result["context_window"] == 1_050_000
+    assert result["max_output_tokens"] == 128_000
+    assert result["supports_vision"] is True
+    assert result["supports_function_calling"] is True
+    assert result["supports_responses_api"] is True
+    assert result["supports_chat_completion"] is False
+    assert result["pricing"]["input_per_1m"] == 8.0
+    assert result["pricing"]["output_per_1m"] == 40.0
+    assert (
+        result["extra"]["capability_inheritance"]["base_model"]
+        == "gpt-6.3-astra"
+    )
+    assert "input_modalities" in result["extra"]["capability_inheritance"]["fields"]
+    assert "pricing" not in result["extra"]["capability_inheritance"]["fields"]
+
+
+def test_openai_refresh_uses_updated_base_for_pricing_only_derived_models(
+    tmp_path, monkeypatch
+):
+    catalog = tmp_path / "openai.json"
+    catalog.write_text('{"models": []}\n', encoding="utf-8")
+    index = "- [GPT-6.3 Astra](/api/docs/models/gpt-6.3-astra.md)\n"
+    pricing = """Specialized models
+Standard
+| Category | Model | Input | Output |
+| --- | --- | --- | --- |
+| Healthcare model configurations | gpt-6.3-astra-healthcare | $8.00 | $40.00 |
+<a id="built-in-tools"></a>
+"""
+    monkeypatch.setattr(updater, "ROOT", tmp_path)
+    monkeypatch.setattr(updater, "DATA", catalog)
+    monkeypatch.setattr(
+        updater,
+        "fetch",
+        lambda url: index if url == updater.MODELS_URL else pricing,
+    )
+    monkeypatch.setattr(
+        updater,
+        "detail",
+        lambda _path: {
+            "provider": "openai",
+            "model_id": "gpt-6.3-astra",
+            "context_window": 1_050_000,
+            "max_output_tokens": 128_000,
+            "input_modalities": ["text", "image", "audio"],
+            "output_modalities": ["text"],
+            "supports_vision": True,
+            "supports_function_calling": True,
+            "supports_responses_api": True,
+            "extra": {"source": "https://example.test/gpt-6.3-astra"},
+        },
+    )
+
+    updater.main()
+
+    models = {
+        model["model_id"]: model
+        for model in json.loads(catalog.read_text(encoding="utf-8"))["models"]
+    }
+    derived = models["gpt-6.3-astra-healthcare"]
+    assert derived["input_modalities"] == ["text", "image", "audio"]
+    assert derived["supports_vision"] is True
+    assert derived["context_window"] == 1_050_000
+    assert derived["pricing"]["input_per_1m"] == 8.0
+    assert derived["pricing"]["output_per_1m"] == 40.0
+    assert (
+        derived["extra"]["capability_inheritance"]["base_model"]
+        == "gpt-6.3-astra"
+    )
+
+
 def test_specialized_pricing_fills_models_with_pages(tmp_path, monkeypatch):
     catalog = tmp_path / "openai.json"
     catalog.write_text('{"models": []}\n', encoding="utf-8")

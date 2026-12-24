@@ -913,6 +913,56 @@ class ImageCapability:
         return result
 
 
+_INHERITABLE_CAPABILITY_FIELDS = (
+    "context_window",
+    "max_output_tokens",
+    "input_modalities",
+    "output_modalities",
+    "supports_function_calling",
+    "supports_json_mode",
+    "supports_streaming",
+    "supports_vision",
+    "supports_reasoning",
+    "supports_chat_completion",
+    "supports_responses_api",
+    "supports_reasoning_effort",
+    "supports_thinking_budget",
+    "supports_anthropic_api",
+    "supports_google_api",
+    "supports_fim",
+    "supports_realtime",
+    "supports_json_schema",
+    "supports_thinking_level",
+    "supports_tool_search",
+    "supports_reasoning_mode",
+    "supports_interactions_api",
+    "supports_server_compaction",
+    "server_compaction_forms",
+    "supports_prompt_cache",
+    "prompt_cache",
+    "supports_invoke",
+    "api_surfaces",
+    "invoke_format",
+    "reasoning_detail",
+    "reasoning_effort_values",
+    "thinking_budget_values",
+    "thinking_level_values",
+    "thinking_control",
+    "reasoning_mode_values",
+    "computer_use",
+    "image",
+    "audio",
+    "video",
+    "document",
+    "embedding",
+    "rerank",
+    "spatial",
+    "decision",
+    "responses_api",
+    "tool_search",
+)
+
+
 @dataclass(frozen=True)
 class Capability:
     """Capability information of a single LLM model."""
@@ -1002,6 +1052,11 @@ class Capability:
     api_surfaces: dict[str, Any] | None = None
     invoke_format: InvokeFormatCapability | None = None
     reasoning_detail: ReasoningDetailCapability | None = None
+    # Tracks fields omitted or explicitly unknown in source data. It is used
+    # only by same-provider derived-model inheritance and is not public data.
+    _missing_capability_fields: frozenset[str] = field(
+        default_factory=frozenset, repr=False, compare=False
+    )
 
     def supports(self, feature: Feature | str) -> bool | None:
         """Return True if the model supports the given feature.
@@ -1530,6 +1585,7 @@ class Capability:
                 d[key] = value.to_dict()
         # Exclude internal cache from dict representation
         d.pop("_supports_cache", None)
+        d.pop("_missing_capability_fields", None)
         return d
 
     @classmethod
@@ -1547,6 +1603,11 @@ class Capability:
 
         data = expand_extra_string_refs(
             expand_huggingface_tags(expand_profile_refs(data))
+        )
+        missing_capability_fields = frozenset(
+            name
+            for name in _INHERITABLE_CAPABILITY_FIELDS
+            if name not in data or data.get(name) is None
         )
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         kwargs: dict[str, Any] = {}
@@ -1654,4 +1715,5 @@ class Capability:
             else:
                 extra[key] = value
         kwargs["extra"] = extra
+        kwargs["_missing_capability_fields"] = missing_capability_fields
         return cls(**kwargs)

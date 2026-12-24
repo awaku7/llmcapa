@@ -78,6 +78,77 @@ def test_canonical_model_id_is_not_dropped_by_an_earlier_alias():
     }
 
 
+def test_missing_capabilities_inherit_from_nearest_same_provider_prefix():
+    registry = Registry()
+    registry._loaded = True
+    records = [
+        {
+            "provider": "sample-provider",
+            "model_id": "org/model",
+            "input_modalities": ["text", "image"],
+            "output_modalities": ["text"],
+            "context_window": 10000,
+            "max_output_tokens": 2000,
+            "supports_vision": True,
+            "supports_function_calling": True,
+            "supports_streaming": False,
+            "pricing": {"input_per_1m": 5.0, "output_per_1m": 10.0},
+        },
+        {
+            "provider": "sample-provider",
+            "model_id": "org/model-v2",
+            # Explicit values on an intermediate model override the root.
+            "input_modalities": ["text"],
+            "supports_vision": False,
+            "context_window": 0,
+            "max_output_tokens": 0,
+            "pricing": {"input_per_1m": 2.0, "output_per_1m": 4.0},
+        },
+        {
+            "provider": "sample-provider",
+            "model_id": "org/model-v2-legal",
+            # An explicit child value is preserved; missing fields inherit.
+            "supports_function_calling": False,
+            "pricing": {"input_per_1m": 3.0, "output_per_1m": 6.0},
+        },
+        {
+            "provider": "other-provider",
+            "model_id": "org/model-v2-legal",
+            # Identical ID prefix from a different provider is not a parent.
+        },
+        {
+            "provider": "sample-provider",
+            "model_id": "org/modelv2-legal",
+            # A mere character prefix without a segment boundary is not a base.
+        },
+    ]
+    registry._load_json_text(json.dumps(records))
+    registry._inherit_registered_models()
+
+    derived = registry.get("org/model-v2-legal", provider="sample-provider")
+    assert derived.input_modalities == ["text"]
+    assert derived.output_modalities == ["text"]
+    assert derived.context_window == 10000
+    assert derived.max_output_tokens == 2000
+    assert derived.supports_vision is False
+    assert derived.supports_function_calling is False
+    assert derived.supports_streaming is False
+    assert derived.pricing["input_per_1m"] == 3.0
+    assert derived.extra["capability_inheritance"]["base_model"] == "org/model-v2"
+
+    unrelated = registry.get("org/model-v2-legal", provider="other-provider")
+    assert unrelated.input_modalities == ["text"]
+    assert unrelated.context_window == 0
+    assert unrelated.supports_vision is False
+
+    partial_prefix = registry.get("org/modelv2-legal", provider="sample-provider")
+    assert partial_prefix.context_window == 0
+    assert partial_prefix.input_modalities == ["text"]
+
+    matching = registry.find(provider="sample-provider", vision=True)
+    assert {cap.model_id for cap in matching} == {"org/model"}
+
+
 @pytest.mark.parametrize(
     "path", sorted(DATA_DIR.glob("*.json")), ids=lambda path: path.name
 )

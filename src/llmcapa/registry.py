@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.request
 import warnings
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -33,7 +34,7 @@ from ._catalog_index import (
 from ._masters import expand_endpoints, expand_profile_refs, expand_tool_search
 from ._temporary_cache import DAY, cleanup_temporary_caches, write_temporary_cache
 from .hf_overlay import expand_hf_overlay, is_hf_overlay
-from .models import Capability
+from .models import _INHERITABLE_CAPABILITY_FIELDS, Capability
 
 _HF_MAX_RETRIES = 5
 _HF_MAX_BACKOFF_SECONDS = 60.0
@@ -284,6 +285,116 @@ class Registry:
             self._load_json_text(
                 entry.read_text(encoding="utf-8"), catalog_name=entry.name
             )
+        self._inherit_registered_models()
+
+    @staticmethod
+    def _unknown_inheritable_value(capability: Capability, field: str) -> bool:
+        """Whether a capability value is absent, unknown, or an unset limit."""
+        value = getattr(capability, field)
+        if field in getattr(capability, "_missing_capability_fields", ()):
+            return True
+        if value is None:
+            return True
+        if isinstance(value, (list, dict, tuple, set, frozenset)) and not value:
+            return True
+        return field in {"context_window", "max_output_tokens"} and value == 0
+
+    @classmethod
+    def _inherit_capabilities_from(
+        cls, capability: Capability, base: Capability
+    ) -> Capability:
+        """Fill only unknown capability values from a same-provider base model."""
+        missing = set(getattr(capability, "_missing_capability_fields", ()))
+        base_missing = set(getattr(base, "_missing_capability_fields", ()))
+        changes = {}
+        inherited_fields = []
+        for field in _INHERITABLE_CAPABILITY_FIELDS:
+            if not cls._unknown_inheritable_value(capability, field):
+                continue
+            base_value = getattr(base, field)
+            if (
+                field in base_missing
+                or cls._unknown_inheritable_value(base, field)
+            ):
+                continue
+            value = deepcopy(base_value)
+            if field == "computer_use" and value is not None:
+                value = replace(value, model=capability.model_id)
+            changes[field] = value
+            missing.discard(field)
+            inherited_fields.append(field)
+
+        if not inherited_fields:
+            return capability
+
+        extra = dict(capability.extra)
+        provenance = dict(extra.get("capability_inheritance") or {})
+        previous_fields = set(provenance.get("fields") or ())
+        provenance["base_model"] = base.model_id
+        provenance["fields"] = sorted(previous_fields | set(inherited_fields))
+        extra["capability_inheritance"] = provenance
+        changes["extra"] = extra
+        changes["_missing_capability_fields"] = frozenset(missing)
+        return replace(capability, **changes)
+
+    @classmethod
+    def _resolve_registered_capability(
+        cls, model_id: str, by_id: dict, parent_ids: dict, resolved: dict
+    ) -> Capability:
+        """Resolve one model's parent chain and cache the inherited result."""
+        if model_id in resolved:
+            return resolved[model_id]
+        capability = by_id[model_id]
+        parent_id = parent_ids.get(model_id)
+        if parent_id is not None:
+            capability = cls._inherit_capabilities_from(
+                capability,
+                cls._resolve_registered_capability(
+                    parent_id, by_id, parent_ids, resolved
+                ),
+            )
+        resolved[model_id] = capability
+        return capability
+
+    def _inherit_registered_models(self, providers=None) -> None:
+        """Resolve missing fields through the nearest shorter same-provider ID prefix."""
+        selected = set(providers) if providers is not None else None
+        for provider, entries in list(self._by_provider.items()):
+            if selected is not None and provider not in selected:
+                continue
+            # The build/fallback path is a regular dictionary; avoid
+            # materializing a lazy SQLite provider mapping here.
+            if isinstance(entries, CatalogMapping):
+                continue
+            original = dict(entries.items())
+            by_id = {
+                capability.model_id.lower(): capability
+                for capability in original.values()
+            }
+            if not by_id:
+                continue
+            parent_ids = {}
+            for model_id in by_id:
+                for end in range(len(model_id) - 1, 0, -1):
+                    if model_id[end] not in "-_:/.":
+                        continue
+                    parent_id = model_id[:end]
+                    if parent_id in by_id:
+                        parent_ids[model_id] = parent_id
+                        break
+
+            resolved = {}
+
+            for model_id in by_id:
+                self._resolve_registered_capability(
+                    model_id, by_id, parent_ids, resolved
+                )
+
+            for model_id, capability in resolved.items():
+                key = model_id.lower()
+                entries[key] = capability
+                if self._models.get(key) is original.get(key):
+                    self._models[key] = capability
 
     def _load_openrouter_cache(self) -> None:
         """Load the existing local OpenRouter cache, if fresh."""

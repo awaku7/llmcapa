@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import ssl
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -36,6 +37,53 @@ PRICING_URL = "https://developers.openai.com/api/docs/pricing.md"
 # <=272K input tokens. Long context: >272K input tokens."
 LONG_CONTEXT_THRESHOLD_TOKENS = 272_000
 BASE = "https://developers.openai.com"
+_INHERITABLE_CAPABILITY_FIELDS = (
+    "context_window",
+    "max_output_tokens",
+    "input_modalities",
+    "output_modalities",
+    "supports_chat_completion",
+    "supports_responses_api",
+    "supports_streaming",
+    "supports_function_calling",
+    "supports_json_mode",
+    "supports_json_schema",
+    "supports_vision",
+    "supports_reasoning",
+    "supports_reasoning_effort",
+    "supports_reasoning_mode",
+    "supports_thinking_budget",
+    "supports_thinking_level",
+    "supports_fim",
+    "supports_anthropic_api",
+    "supports_google_api",
+    "supports_realtime",
+    "supports_tool_search",
+    "supports_server_compaction",
+    "supports_prompt_cache",
+    "supports_invoke",
+    "supports_interactions_api",
+    "reasoning_effort_values",
+    "reasoning_mode_values",
+    "thinking_budget_values",
+    "thinking_level_values",
+    "server_compaction_forms",
+    "image",
+    "audio",
+    "video",
+    "document",
+    "embedding",
+    "rerank",
+    "spatial",
+    "decision",
+    "computer_use",
+    "responses_api",
+    "tool_search",
+    "prompt_cache",
+    "invoke_format",
+    "reasoning_detail",
+    "api_surfaces",
+)
 SPECIALIZED_SOURCE = PRICING_URL.removesuffix(".md")
 ENDPOINT = {
     "base_url": "https://api.openai.com/v1",
@@ -482,8 +530,48 @@ def _specialized_display_name(model_id: str) -> str:
     return head + (f" {tail}" if tail else "") + suffix
 
 
-def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict:
-    """Create/update a pricing-only specialized record without guessing capabilities."""
+def _specialized_base_model(
+    model_id: str, base_models: dict[str, dict] | None
+) -> tuple[str, dict] | None:
+    """Find the longest known non-specialized model-id prefix, if any."""
+    if not base_models:
+        return None
+    candidates = []
+    for base_id, record in base_models.items():
+        if not isinstance(base_id, str) or not model_id.startswith(base_id + "-"):
+            continue
+        if record.get("provider", "openai") != "openai":
+            continue
+        if (record.get("extra") or {}).get("spec_status") == "pricing_only":
+            continue
+        candidates.append((base_id, record))
+    return max(candidates, key=lambda item: len(item[0]), default=None)
+
+
+def _is_unknown_capability_value(field: str, value, *, legacy_text_default: bool) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, (list, dict)) and not value:
+        return True
+    if field in {"context_window", "max_output_tokens"} and value == 0:
+        return True
+    return legacy_text_default and field in {
+        "input_modalities",
+        "output_modalities",
+    } and value == ["text"]
+
+
+def specialized_catalog_entry(
+    model: dict,
+    previous: dict | None = None,
+    base_models: dict[str, dict] | None = None,
+) -> dict:
+    """Create/update a pricing-only record, inheriting unknown capabilities from a known base.
+
+    Only a strict model-id prefix is considered a parent (for example,
+    ``gpt-6.3-astra-law`` derives from ``gpt-6.3-astra``). Pricing and
+    model-specific metadata are never inherited.
+    """
     pricing = {
         "input_per_1m": model["input_per_1m"],
         "output_per_1m": model["output_per_1m"],
@@ -543,6 +631,38 @@ def specialized_catalog_entry(model: dict, previous: dict | None = None) -> dict
         extra["required_approval"] = True
     if model["access_program_url"]:
         extra["access_program_url"] = model["access_program_url"]
+
+    base_match = _specialized_base_model(model["model_id"], base_models)
+    if base_match is not None:
+        base_id, base = base_match
+        old_inheritance = extra.get("capability_inheritance") or {}
+        previously_inherited = set(old_inheritance.get("fields") or [])
+        legacy_text_default = (
+            extra.get("spec_status") == "pricing_only"
+            and not previously_inherited
+        )
+        inherited_fields = []
+        for field in _INHERITABLE_CAPABILITY_FIELDS:
+            current_value = entry.get(field)
+            was_inherited = field in previously_inherited
+            if not was_inherited and not _is_unknown_capability_value(
+                field, current_value, legacy_text_default=legacy_text_default
+            ):
+                continue
+            base_value = base.get(field)
+            if base_value is None or base_value == [] or base_value == {}:
+                continue
+            if field in {"context_window", "max_output_tokens"} and base_value == 0:
+                continue
+            entry[field] = deepcopy(base_value)
+            if field == "computer_use" and isinstance(entry[field], dict):
+                entry[field]["model"] = model["model_id"]
+            inherited_fields.append(field)
+        if inherited_fields:
+            extra["capability_inheritance"] = {
+                "base_model": base_id,
+                "fields": inherited_fields,
+            }
     entry["extra"] = extra
     return entry
 
@@ -706,11 +826,27 @@ def main() -> None:
         seen.add(mid)
     pages_discovered = len(seen)
     updated_by_id = {entry.get("model_id"): i for i, entry in enumerate(updated)}
+    base_models = {
+        model.get("model_id"): model
+        for model in current.get("models", [])
+        if model.get("model_id")
+        and (model.get("extra") or {}).get("spec_status") != "pricing_only"
+    }
+    base_models.update(
+        {
+            model.get("model_id"): model
+            for model in updated
+            if model.get("model_id")
+            and (model.get("extra") or {}).get("spec_status") != "pricing_only"
+        }
+    )
     for model in specialized_models:
         mid = model["model_id"]
         if mid in updated_by_id:
             continue
-        entry = specialized_catalog_entry(model, current_by_id.get(mid))
+        entry = specialized_catalog_entry(
+            model, current_by_id.get(mid), base_models=base_models
+        )
         updated_by_id[mid] = len(updated)
         updated.append(entry)
         seen.add(mid)
