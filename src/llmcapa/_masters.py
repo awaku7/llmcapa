@@ -80115,6 +80115,23 @@ HUGGINGFACE_TAGS: tuple[str, ...] = (
     "video-to-4D",
     "vidu-s3",
     "zdtaichu5_1",
+    "arxiv:2610.12582",
+    "base_model:finetune:google/gemma-4-E2B-it-qat-mobile-transformers",
+    "base_model:quantized:zai-org/GLM-5.4-BF16",
+    "base_model:zai-org/GLM-5.4-BF16",
+    "dataset:Zyphra/ZONOS3-Omni-Atlas",
+    "dataset:Zyphra/ZONOS3-dataset",
+    "dataset:macpaw-research/Screen2AX-Tree",
+    "dataset:macpaw-research/UiPad",
+    "deepseek-v4.1-flash-1214",
+    "dory2",
+    "fermion-kv",
+    "fermion-research",
+    "glm_loop",
+    "neutrino-2",
+    "neutrino2",
+    "sound-generation",
+    "zonos3_small",
 )
 
 _HUGGINGFACE_TAG_IDS: dict[str, int] = {
