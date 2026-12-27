@@ -109,6 +109,8 @@ def fetch_endpoint_model_ids(endpoint: str) -> set[str] | None:
         with urllib.request.urlopen(request, timeout=30) as response:
             raw = json.loads(response.read().decode("utf-8"))
         models = raw.get("data", raw)
+        if not isinstance(models, list) or not models:
+            return None
         return {str(m.get("id")) for m in models if m.get("id")}
     except Exception:  # noqa: BLE001
         return None

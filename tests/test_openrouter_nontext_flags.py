@@ -214,3 +214,22 @@ def test_snapshot_preserve_keeps_verified_image_flags() -> None:
     snapshot_updater.preserve_curated_computer_use(entry, previous)
     for flag in CHAT_FLAGS + ("supports_function_calling", "supports_json_mode"):
         assert entry[flag] is False, flag
+
+
+def test_snapshot_endpoint_fetch_treats_empty_response_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self):
+            return b'{"data": []}'
+
+    monkeypatch.setattr(
+        snapshot_updater.urllib.request, "urlopen", lambda *a, **k: _Response()
+    )
+    assert snapshot_updater.fetch_endpoint_model_ids("/api/v1/chat/completions") is None
