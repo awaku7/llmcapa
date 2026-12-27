@@ -112,3 +112,12 @@ def test_music_derivation_does_not_claim_speech_generation() -> None:
         }
     )
     assert tts["speech_generation"] is True
+
+
+def test_inherited_audio_block_does_not_make_text_models_speak() -> None:
+    # gpt-realtime-whisper outputs text only; the registry fills its
+    # audio block in from gpt-realtime, but it still cannot speak.
+    whisper = registry().get("gpt-realtime-whisper", provider="azure-foundry")
+    assert whisper.supports("speech_generation") is False
+    realtime = registry().get("gpt-realtime", provider="azure-foundry")
+    assert realtime.supports("speech_generation") is True

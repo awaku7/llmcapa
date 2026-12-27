@@ -1104,11 +1104,15 @@ class Capability:
             # the meaning of "audio_output" itself is unchanged.
             if "speech" in self.output_modalities:
                 return True
+            # The audio block only counts for models that actually
+            # output audio: a text-output model can carry an
+            # inherited block (a transcription variant of a realtime
+            # model, say) without being able to speak.
+            if "audio" not in self.output_modalities:
+                return False
             if self.audio is not None and self.audio.speech_generation is not None:
                 return self.audio.speech_generation
-            if "audio" in self.output_modalities:
-                return None
-            return False
+            return None
         if feature == "file_input":
             # PDF and other document subtypes are file inputs.
             return "file" in self.input_modalities or "pdf" in self.input_modalities
