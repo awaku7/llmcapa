@@ -20,6 +20,7 @@ import copy
 import json
 import shutil
 import ssl
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -196,6 +197,35 @@ def fetch_models() -> list[dict]:
             print(f"scratch: {len(models)} models", flush=True)
             return models
         raise
+
+
+def fetch_endpoint_model_ids(endpoint: str) -> set[str] | None:
+    """IDs of the models OpenRouter serves through one API surface.
+
+    The models API documents an ``endpoints`` query filter that lists
+    the models usable through that surface (for example
+    ``/api/v1/chat/completions``). Returns None when the fetch fails;
+    callers then fall back to the output-modality rule.
+    """
+    url = f"{API_URL}?endpoints={urllib.parse.quote(endpoint, safe='')}"
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "llmcapa-updater/1.0",
+                "Accept": "application/json",
+            },
+        )
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=90, context=ctx) as resp:
+            data = json.load(resp)
+        models = data.get("data") or data
+        if not isinstance(models, list) or not models:
+            return None
+        return {str(m.get("id")) for m in models if m.get("id")}
+    except Exception as exc:  # noqa: BLE001
+        print(f"endpoints fetch failed for {endpoint} ({exc})", flush=True)
+        return None
 
 
 def fetch_frontend_models() -> list[dict]:
@@ -503,7 +533,12 @@ def _normalize_modalities(values: list) -> list:
     return out
 
 
-def map_model(raw: dict) -> dict:
+def map_model(
+    raw: dict,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     mid = raw.get("id") or ""
     arch = raw.get("architecture") or {}
     pricing_raw = raw.get("pricing") or {}
@@ -537,8 +572,39 @@ def map_model(raw: dict) -> dict:
         or bool(raw.get("reasoning"))
     )
     effort = "reasoning_effort" in params_set
-    streaming = True  # OpenRouter chat always streams-capable
-    chat = not has_embedding_out  # embeddings are not chat
+    decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
+    # Chat Completions and the Responses transport answer with text, so
+    # only text-output models are chat models. Models that output no
+    # text are served by dedicated endpoints instead (speech,
+    # transcription, video, rerank, embeddings, 3D generation). A
+    # decision model curated as chat-reachable also keeps the flags.
+    chat = "text" in out_mod or bool((decision_spec or {}).get("chat_completion"))
+    responses = chat
+    if has_image_out and "text" not in out_mod:
+        # Image-only models are the exception to the output rule: some
+        # are served only by the Images API, others also answer Chat
+        # Completions, and the output list alone cannot tell which.
+        # The models API can, through its endpoints filter, so use the
+        # fetched membership when available. Without it the flags
+        # stay unverified: they start at True here, and the preserve
+        # step keeps the previous record's verified values instead.
+        # Membership is only applied to image-only models: absence
+        # from a roster snapshot must not clear the flags of a text
+        # model, because delisting is handled by the retirement flow.
+        chat = True
+        responses = True
+        if chat_ids is not None:
+            chat = mid in chat_ids
+        if response_ids is not None:
+            responses = mid in response_ids
+        else:
+            responses = chat
+    # In this mapping the top-level streaming flag belongs to the
+    # chat-route flag set (streaming over the chat/responses
+    # transports). The audio/video capability blocks keep their own
+    # surface-specific streaming values and are not derived from it
+    # here; the generic postprocess derivation is Issue #104's topic.
+    streaming = chat
 
     pin = per_token_to_1m(pricing_raw.get("prompt"))
     pout = per_token_to_1m(pricing_raw.get("completion"))
@@ -740,10 +806,10 @@ def map_model(raw: dict) -> dict:
         "supports_vision": vision,
         "supports_reasoning": reasoning,
         "supports_chat_completion": chat,
-        # Gateway-wide transport capability: OpenRouter exposes
-        # POST /api/v1/responses (stateless) for every route, so this
-        # flag does not imply a model-native Responses API.
-        "supports_responses_api": True,
+        # The Responses transport answers with text like Chat
+        # Completions, so it follows the same output rule. (The flag
+        # records the gateway transport, not a model-native API.)
+        "supports_responses_api": responses,
         "supports_reasoning_effort": effort,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
@@ -760,7 +826,6 @@ def map_model(raw: dict) -> dict:
     if effort:
         row["reasoning_effort_values"] = list(DEFAULT_EFFORT)
 
-    decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
     if decision_spec is not None or "decision" in out_mod:
         chat_decision = bool((decision_spec or {}).get("chat_completion"))
         if not chat_decision and "text" not in out_mod:
@@ -960,7 +1025,13 @@ def dedupe(models: list[dict]) -> list[dict]:
     return [by_id[i] for i in order]
 
 
-def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
+def preserve_openrouter_metadata(
+    record: dict,
+    previous: dict | None,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     """Carry forward useful provider-specific metadata omitted by the live API.
 
     The API response remains authoritative for fields it supplies. Separately
@@ -970,6 +1041,23 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
     if not previous:
         return record
     merged = {**previous, **record}
+    # Image-only flags are verified through endpoint membership.
+    # When a surface's membership fetch was unavailable, keep the
+    # previous record's verified flags instead of the mapper's
+    # unverified defaults.
+    out_modalities = record.get("output_modalities") or []
+    if "image" in out_modalities and "text" not in out_modalities:
+        if chat_ids is None:
+            for field in (
+                "supports_chat_completion",
+                "supports_streaming",
+                "supports_function_calling",
+                "supports_json_mode",
+            ):
+                if field in previous:
+                    merged[field] = previous[field]
+        if response_ids is None and "supports_responses_api" in previous:
+            merged["supports_responses_api"] = previous["supports_responses_api"]
     old_extra = previous.get("extra") or {}
     new_extra = record.get("extra") or {}
     api_extra_fields = {
@@ -1133,13 +1221,24 @@ def main() -> None:
             for model in json.loads(OUT.read_text(encoding="utf-8")).get("models", [])
             if model.get("model_id")
         }
-    models = [map_model(r) for r in raw_models if r.get("id")]
+    chat_ids = fetch_endpoint_model_ids("/api/v1/chat/completions")
+    response_ids = fetch_endpoint_model_ids("/api/v1/responses")
+    models = [
+        map_model(r, chat_ids=chat_ids, response_ids=response_ids)
+        for r in raw_models
+        if r.get("id")
+    ]
     # append synthetic ~latest aliases (not in API)
     models.extend(build_latest_aliases())
     models = dedupe(models)
     models = retire_missing_curated_decision_routes(models, previous_by_id)
     models = [
-        preserve_openrouter_metadata(model, previous_by_id.get(model.get("model_id")))
+        preserve_openrouter_metadata(
+            model,
+            previous_by_id.get(model.get("model_id")),
+            chat_ids=chat_ids,
+            response_ids=response_ids,
+        )
         for model in models
     ]
     # This is a gateway capability, independent of the upstream model. The
