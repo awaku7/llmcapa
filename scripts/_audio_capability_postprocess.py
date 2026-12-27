@@ -99,6 +99,10 @@ def _generic(record: dict[str, Any]) -> dict[str, Any]:
         result["diarization"] = True
     if "music" in model_id or "music" in media_type:
         result["music_generation"] = True
+        if "speech" not in outputs:
+            # A music model does not generate speech just because
+            # its output uses the generic audio modality.
+            result["speech_generation"] = False
     if "tts" in model_id or "text-to-speech" in media_type or "voice" in media_type:
         result["speech_generation"] = True
     official_source = extra.get("official_source") or extra.get("docs_url")

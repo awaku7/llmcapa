@@ -52,6 +52,7 @@ class Feature(str, Enum):
     LLMC_FEAT_FILE_INPUT = "file_input"
     LLMC_FEAT_SPEECH_INPUT = "speech_input"
     LLMC_FEAT_SPEECH_OUTPUT = "speech_output"
+    LLMC_FEAT_SPEECH_GENERATION = "speech_generation"
     LLMC_FEAT_EMBEDDING_OUTPUT = "embedding_output"
     LLMC_FEAT_RERANK = "rerank"
     LLMC_FEAT_RERANK_OUTPUT = "rerank_output"
@@ -1095,6 +1096,23 @@ class Capability:
         if hasattr(self, attr):
             value = getattr(self, attr)
             return value if value is None or isinstance(value, bool) else bool(value)
+        if feature == "speech_generation":
+            # Speech synthesis is recorded two ways across catalogs:
+            # a dedicated "speech" output modality, or the generic
+            # "audio" output modality with the detail in cap.audio.
+            # Accept both so speech models are findable either way;
+            # the meaning of "audio_output" itself is unchanged.
+            if "speech" in self.output_modalities:
+                return True
+            # The audio block only counts for models that actually
+            # output audio: a text-output model can carry an
+            # inherited block (a transcription variant of a realtime
+            # model, say) without being able to speak.
+            if "audio" not in self.output_modalities:
+                return False
+            if self.audio is not None and self.audio.speech_generation is not None:
+                return self.audio.speech_generation
+            return None
         if feature == "file_input":
             # PDF and other document subtypes are file inputs.
             return "file" in self.input_modalities or "pdf" in self.input_modalities
@@ -1139,6 +1157,7 @@ class Capability:
             "file_input",
             "speech_input",
             "speech_output",
+            "speech_generation",
             "embedding_output",
             "computer_use",
         ]
@@ -1351,6 +1370,7 @@ class Capability:
                 "realtime",
                 "image_output",
                 "audio_output",
+                "speech_generation",
                 "video_output",
                 # Decision output is a distinct modality: a text model cannot
                 # stand in for a model that only returns typed decisions.

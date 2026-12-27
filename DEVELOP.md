@@ -164,6 +164,10 @@ This updates **only** `openrouter.json`; it does not replace other provider JSON
 
 `scripts/_postprocess_catalogs.py` performs corrections and validation on existing JSON files. It does not discover models or fetch all providers.
 
+### Audio Capability post-processing
+
+`scripts/_audio_capability_postprocess.py` is the shared post-processing step for audio records. It derives conservative `AudioCapability` metadata from the recorded modalities. The `speech` output modality is reserved for speech synthesis and realtime voice; general audio output (music, sound effects, spoken content mixed into other media) is recorded as `audio`. A music model is not a speech model even though it shares the `audio` output modality, so the generic derivation does not set `speech_generation` for music models. Tests require every record with a `speech` output modality to carry an `audio` capability block, so a newly added speech model cannot silently miss this step.
+
 ### Image Capability post-processing
 
 `scripts/_image_capability_postprocess.py` is the shared post-processing step for image-generation records. It adds only conservative `ImageCapability` metadata when a catalog record has image output and a recognizable image-generation family. Image input alone is not treated as image generation. Unknown input formats, MIME types, byte limits, and pixel limits remain unset rather than being guessed.
