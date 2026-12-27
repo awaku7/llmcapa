@@ -150,3 +150,67 @@ def test_catalog_has_no_chat_flags_on_nontext_openrouter_models() -> None:
             if row.get(flag):
                 offenders.append((row["model_id"], flag))
     assert offenders == []
+
+
+def _previous_image_record(**flags: bool) -> dict:
+    record = {
+        "model_id": "vendor/image-only",
+        "output_modalities": ["image"],
+        "supports_chat_completion": True,
+        "supports_responses_api": True,
+        "supports_streaming": True,
+        "supports_function_calling": True,
+        "supports_json_mode": True,
+    }
+    record.update(flags)
+    return record
+
+
+def test_preserve_keeps_verified_image_flags_when_membership_unavailable() -> None:
+    previous = _previous_image_record(
+        supports_chat_completion=False,
+        supports_responses_api=False,
+        supports_streaming=False,
+        supports_function_calling=False,
+        supports_json_mode=False,
+    )
+    mapped = updater.map_model(_raw("vendor/image-only", ["image"]))
+    assert mapped["supports_chat_completion"] is True  # unverified default
+    merged = updater.preserve_openrouter_metadata(mapped, previous)
+    for flag in CHAT_FLAGS + ("supports_function_calling", "supports_json_mode"):
+        assert merged[flag] is False, flag
+
+
+def test_preserve_keeps_true_image_flags_when_membership_unavailable() -> None:
+    previous = _previous_image_record()
+    merged = updater.preserve_openrouter_metadata(
+        updater.map_model(_raw("vendor/image-only", ["image"])), previous
+    )
+    for flag in CHAT_FLAGS:
+        assert merged[flag] is True, flag
+
+
+def test_preserve_does_not_restore_when_membership_was_fetched() -> None:
+    previous = _previous_image_record()
+    mapped = updater.map_model(
+        _raw("vendor/image-only", ["image"]), chat_ids=set(), response_ids=set()
+    )
+    merged = updater.preserve_openrouter_metadata(
+        mapped, previous, chat_ids=set(), response_ids=set()
+    )
+    for flag in CHAT_FLAGS:
+        assert merged[flag] is False, flag
+
+
+def test_snapshot_preserve_keeps_verified_image_flags() -> None:
+    previous = _previous_image_record(
+        supports_chat_completion=False,
+        supports_responses_api=False,
+        supports_streaming=False,
+        supports_function_calling=False,
+        supports_json_mode=False,
+    )
+    entry = snapshot_updater.map_record(_raw("vendor/image-only", ["image"]))
+    snapshot_updater.preserve_curated_computer_use(entry, previous)
+    for flag in CHAT_FLAGS + ("supports_function_calling", "supports_json_mode"):
+        assert entry[flag] is False, flag

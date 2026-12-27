@@ -585,8 +585,9 @@ def map_model(
         # are served only by the Images API, others also answer Chat
         # Completions, and the output list alone cannot tell which.
         # The models API can, through its endpoints filter, so use the
-        # fetched membership when available. Without it the image
-        # flags stay unverified and keep their previous value (True).
+        # fetched membership when available. Without it the flags
+        # stay unverified: they start at True here, and the preserve
+        # step keeps the previous record's verified values instead.
         # Membership is only applied to image-only models: absence
         # from a roster snapshot must not clear the flags of a text
         # model, because delisting is handled by the retirement flow.
@@ -1024,7 +1025,13 @@ def dedupe(models: list[dict]) -> list[dict]:
     return [by_id[i] for i in order]
 
 
-def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
+def preserve_openrouter_metadata(
+    record: dict,
+    previous: dict | None,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     """Carry forward useful provider-specific metadata omitted by the live API.
 
     The API response remains authoritative for fields it supplies. Separately
@@ -1034,6 +1041,23 @@ def preserve_openrouter_metadata(record: dict, previous: dict | None) -> dict:
     if not previous:
         return record
     merged = {**previous, **record}
+    # Image-only flags are verified through endpoint membership.
+    # When a surface's membership fetch was unavailable, keep the
+    # previous record's verified flags instead of the mapper's
+    # unverified defaults.
+    out_modalities = record.get("output_modalities") or []
+    if "image" in out_modalities and "text" not in out_modalities:
+        if chat_ids is None:
+            for field in (
+                "supports_chat_completion",
+                "supports_streaming",
+                "supports_function_calling",
+                "supports_json_mode",
+            ):
+                if field in previous:
+                    merged[field] = previous[field]
+        if response_ids is None and "supports_responses_api" in previous:
+            merged["supports_responses_api"] = previous["supports_responses_api"]
     old_extra = previous.get("extra") or {}
     new_extra = record.get("extra") or {}
     api_extra_fields = {
@@ -1209,7 +1233,12 @@ def main() -> None:
     models = dedupe(models)
     models = retire_missing_curated_decision_routes(models, previous_by_id)
     models = [
-        preserve_openrouter_metadata(model, previous_by_id.get(model.get("model_id")))
+        preserve_openrouter_metadata(
+            model,
+            previous_by_id.get(model.get("model_id")),
+            chat_ids=chat_ids,
+            response_ids=response_ids,
+        )
         for model in models
     ]
     # This is a gateway capability, independent of the upstream model. The

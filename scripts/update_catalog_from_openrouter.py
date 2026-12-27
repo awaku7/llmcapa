@@ -43,8 +43,9 @@ def map_record(
     out_modalities = arch.get("output_modalities") or ["text"]
     # Same rule as _update_openrouter.map_model: the chat transports
     # need text output. Image-only models are decided by the models
-    # API's endpoints membership when it was fetched; without it they
-    # keep the flags (unverified).
+    # API's endpoints membership when it was fetched; without it the
+    # flags stay unverified here, and the preserve step keeps the
+    # previous record's verified values instead.
     chat = "text" in out_modalities
     responses = chat
     if "image" in out_modalities and "text" not in out_modalities:
@@ -187,7 +188,13 @@ def load_web_models(prefix: str = "") -> list[dict]:
     return records
 
 
-def preserve_curated_computer_use(entry: dict, previous: dict | None) -> dict:
+def preserve_curated_computer_use(
+    entry: dict,
+    previous: dict | None,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     """Retain separately curated capabilities omitted by the route API."""
     previous = previous or {}
     for field in (
@@ -218,6 +225,23 @@ def preserve_curated_computer_use(entry: dict, previous: dict | None) -> dict:
         ):
             if field in previous:
                 entry[field] = previous[field]
+    # Same retention as _update_openrouter.preserve_openrouter_metadata:
+    # image-only flags are verified through endpoint membership, so
+    # when a surface's membership fetch was unavailable, keep the
+    # previous record's flags instead of the mapper's defaults.
+    out_modalities = entry.get("output_modalities") or []
+    if "image" in out_modalities and "text" not in out_modalities:
+        if chat_ids is None:
+            for field in (
+                "supports_chat_completion",
+                "supports_streaming",
+                "supports_function_calling",
+                "supports_json_mode",
+            ):
+                if field in previous:
+                    entry[field] = previous[field]
+        if response_ids is None and "supports_responses_api" in previous:
+            entry["supports_responses_api"] = previous["supports_responses_api"]
     return entry
 
 
@@ -266,7 +290,10 @@ def main() -> None:
             # Do not erase a separately curated Computer Use harness annotation
             # when rebuilding the generic OpenRouter API capability record.
             preserve_curated_computer_use(
-                entry, openrouter_by_id.get(entry["model_id"].lower())
+                entry,
+                openrouter_by_id.get(entry["model_id"].lower()),
+                chat_ids=chat_ids,
+                response_ids=response_ids,
             )
             openrouter_by_id[entry["model_id"].lower()] = entry
     for web_record in load_web_models():
