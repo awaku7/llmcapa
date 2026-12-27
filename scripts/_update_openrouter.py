@@ -20,6 +20,7 @@ import copy
 import json
 import shutil
 import ssl
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -196,6 +197,35 @@ def fetch_models() -> list[dict]:
             print(f"scratch: {len(models)} models", flush=True)
             return models
         raise
+
+
+def fetch_endpoint_model_ids(endpoint: str) -> set[str] | None:
+    """IDs of the models OpenRouter serves through one API surface.
+
+    The models API documents an ``endpoints`` query filter that lists
+    the models usable through that surface (for example
+    ``/api/v1/chat/completions``). Returns None when the fetch fails;
+    callers then fall back to the output-modality rule.
+    """
+    url = f"{API_URL}?endpoints={urllib.parse.quote(endpoint, safe='')}"
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "llmcapa-updater/1.0",
+                "Accept": "application/json",
+            },
+        )
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=90, context=ctx) as resp:
+            data = json.load(resp)
+        models = data.get("data") or data
+        if not isinstance(models, list) or not models:
+            return None
+        return {str(m.get("id")) for m in models if m.get("id")}
+    except Exception as exc:  # noqa: BLE001
+        print(f"endpoints fetch failed for {endpoint} ({exc})", flush=True)
+        return None
 
 
 def fetch_frontend_models() -> list[dict]:
@@ -503,7 +533,12 @@ def _normalize_modalities(values: list) -> list:
     return out
 
 
-def map_model(raw: dict) -> dict:
+def map_model(
+    raw: dict,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     mid = raw.get("id") or ""
     arch = raw.get("architecture") or {}
     pricing_raw = raw.get("pricing") or {}
@@ -541,16 +576,33 @@ def map_model(raw: dict) -> dict:
     # Chat Completions and the Responses transport answer with text, so
     # only text-output models are chat models. Models that output no
     # text are served by dedicated endpoints instead (speech,
-    # transcription, video, rerank, embeddings, 3D generation).
-    # Image-only models are the exception: OpenRouter serves some of
-    # them through Chat Completions too, and the models API does not
-    # say which, so they keep the chat flags (unverified per model).
-    # A decision model curated as chat-reachable also keeps them.
-    chat = (
-        "text" in out_mod
-        or has_image_out
-        or bool((decision_spec or {}).get("chat_completion"))
-    )
+    # transcription, video, rerank, embeddings, 3D generation). A
+    # decision model curated as chat-reachable also keeps the flags.
+    chat = "text" in out_mod or bool((decision_spec or {}).get("chat_completion"))
+    responses = chat
+    if has_image_out and "text" not in out_mod:
+        # Image-only models are the exception to the output rule: some
+        # are served only by the Images API, others also answer Chat
+        # Completions, and the output list alone cannot tell which.
+        # The models API can, through its endpoints filter, so use the
+        # fetched membership when available. Without it the image
+        # flags stay unverified and keep their previous value (True).
+        # Membership is only applied to image-only models: absence
+        # from a roster snapshot must not clear the flags of a text
+        # model, because delisting is handled by the retirement flow.
+        chat = True
+        responses = True
+        if chat_ids is not None:
+            chat = mid in chat_ids
+        if response_ids is not None:
+            responses = mid in response_ids
+        else:
+            responses = chat
+    # In this mapping the top-level streaming flag belongs to the
+    # chat-route flag set (streaming over the chat/responses
+    # transports). The audio/video capability blocks keep their own
+    # surface-specific streaming values and are not derived from it
+    # here; the generic postprocess derivation is Issue #104's topic.
     streaming = chat
 
     pin = per_token_to_1m(pricing_raw.get("prompt"))
@@ -756,7 +808,7 @@ def map_model(raw: dict) -> dict:
         # The Responses transport answers with text like Chat
         # Completions, so it follows the same output rule. (The flag
         # records the gateway transport, not a model-native API.)
-        "supports_responses_api": chat,
+        "supports_responses_api": responses,
         "supports_reasoning_effort": effort,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
@@ -1145,7 +1197,13 @@ def main() -> None:
             for model in json.loads(OUT.read_text(encoding="utf-8")).get("models", [])
             if model.get("model_id")
         }
-    models = [map_model(r) for r in raw_models if r.get("id")]
+    chat_ids = fetch_endpoint_model_ids("/api/v1/chat/completions")
+    response_ids = fetch_endpoint_model_ids("/api/v1/responses")
+    models = [
+        map_model(r, chat_ids=chat_ids, response_ids=response_ids)
+        for r in raw_models
+        if r.get("id")
+    ]
     # append synthetic ~latest aliases (not in API)
     models.extend(build_latest_aliases())
     models = dedupe(models)

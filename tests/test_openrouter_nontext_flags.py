@@ -3,9 +3,11 @@
 Chat Completions and the Responses transport answer with text, so a
 model that outputs no text (speech, transcription, video, rerank,
 embeddings, 3D) is not a chat model: OpenRouter serves those through
-dedicated endpoints. Image-only models are the documented exception —
-some of them are served through Chat Completions too, and the models
-API does not say which — so they keep the chat flags for now.
+dedicated endpoints. Image-only models cannot be decided from the
+output list — some are served only by the Images API, others also
+answer Chat Completions — so they are decided by the models API's
+endpoints filter (the IDs served through each surface), and keep
+their flags unverified when that list was not fetched.
 """
 
 from __future__ import annotations
@@ -79,14 +81,36 @@ def test_text_output_models_stay_chat_models(output_modalities) -> None:
     assert row["supports_streaming"] is True
 
 
-def test_image_only_models_keep_chat_flags_unverified() -> None:
-    # OpenRouter's image guide says some image-only models are served
-    # only by the Images API while others also support Chat
-    # Completions; the models API does not distinguish them, so the
-    # flags stay as they are until that is verifiable per model.
+def test_image_only_models_keep_chat_flags_when_membership_unknown() -> None:
+    # Without the endpoints lists the image flags cannot be verified
+    # per model, so they keep their previous value instead of a guess.
     row = updater.map_model(_raw("example/image", ["image"]))
     assert row["supports_chat_completion"] is True
     assert row["supports_responses_api"] is True
+
+
+def test_image_only_models_follow_endpoints_membership() -> None:
+    served = updater.map_model(
+        _raw("example/image", ["image"]),
+        chat_ids={"example/image"},
+        response_ids={"example/image"},
+    )
+    assert served["supports_chat_completion"] is True
+    assert served["supports_responses_api"] is True
+
+    images_only = updater.map_model(
+        _raw("example/image", ["image"]), chat_ids=set(), response_ids=set()
+    )
+    for flag in CHAT_FLAGS:
+        assert images_only[flag] is False, flag
+
+    chat_only = updater.map_model(
+        _raw("example/image", ["image"]),
+        chat_ids={"example/image"},
+        response_ids=set(),
+    )
+    assert chat_only["supports_chat_completion"] is True
+    assert chat_only["supports_responses_api"] is False
 
 
 def test_snapshot_mapper_follows_the_same_rule() -> None:
@@ -94,8 +118,21 @@ def test_snapshot_mapper_follows_the_same_rule() -> None:
     assert speech["supports_chat_completion"] is False
     assert speech["supports_responses_api"] is False
     assert speech["supports_streaming"] is False
+    # Function calling and JSON mode follow chat here too, even when
+    # the API lists tools / response_format among the parameters.
+    assert speech["supports_function_calling"] is False
+    assert speech["supports_json_mode"] is False
     text = snapshot_updater.map_record(_raw("example/text", ["text"]))
     assert text["supports_chat_completion"] is True
+    assert text["supports_function_calling"] is True
+
+
+def test_snapshot_mapper_image_membership() -> None:
+    row = snapshot_updater.map_record(
+        _raw("example/image", ["image"]), chat_ids=set(), response_ids=set()
+    )
+    assert row["supports_chat_completion"] is False
+    assert row["supports_responses_api"] is False
 
 
 def test_catalog_has_no_chat_flags_on_nontext_openrouter_models() -> None:
@@ -107,7 +144,7 @@ def test_catalog_has_no_chat_flags_on_nontext_openrouter_models() -> None:
     offenders = []
     for row in data["models"]:
         out = row.get("output_modalities") or []
-        if "text" in out or "image" in out:
+        if "text" in out:
             continue
         for flag in CHAT_FLAGS:
             if row.get(flag):

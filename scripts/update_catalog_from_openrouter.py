@@ -24,7 +24,12 @@ ALIASES = {
 }
 
 
-def map_record(r: dict) -> dict:
+def map_record(
+    r: dict,
+    *,
+    chat_ids: set[str] | None = None,
+    response_ids: set[str] | None = None,
+) -> dict:
     model_id = r["id"]
     prefix, native_id = model_id.split("/", 1)
     arch = r.get("architecture") or {}
@@ -37,8 +42,20 @@ def map_record(r: dict) -> dict:
     aliases.extend(ALIASES.get((prefix, native_id), []))
     out_modalities = arch.get("output_modalities") or ["text"]
     # Same rule as _update_openrouter.map_model: the chat transports
-    # need text output; image-only models keep the flags (unverified).
-    chat = "text" in out_modalities or "image" in out_modalities
+    # need text output. Image-only models are decided by the models
+    # API's endpoints membership when it was fetched; without it they
+    # keep the flags (unverified).
+    chat = "text" in out_modalities
+    responses = chat
+    if "image" in out_modalities and "text" not in out_modalities:
+        chat = True
+        responses = True
+        if chat_ids is not None:
+            chat = model_id in chat_ids
+        if response_ids is not None:
+            responses = model_id in response_ids
+        else:
+            responses = chat
     return {
         "provider": "openrouter",
         "model_id": model_id,
@@ -47,16 +64,18 @@ def map_record(r: dict) -> dict:
         "max_output_tokens": int(top.get("max_completion_tokens") or 0),
         "input_modalities": arch.get("input_modalities") or ["text"],
         "output_modalities": out_modalities,
-        "supports_function_calling": bool({"tools", "function_calling"} & params),
+        "supports_function_calling": bool({"tools", "function_calling"} & params)
+        and chat,
         "supports_json_mode": bool(
             {"response_format", "structured_outputs", "json_mode"} & params
-        ),
+        )
+        and chat,
         "supports_json_schema": True if "structured_outputs" in params else None,
         "supports_streaming": chat,
         "supports_vision": "image" in (arch.get("input_modalities") or []),
         "supports_reasoning": bool({"reasoning", "include_reasoning"} & params),
         "supports_chat_completion": chat,
-        "supports_responses_api": chat,
+        "supports_responses_api": responses,
         "supports_reasoning_effort": "reasoning_effort" in params,
         "supports_thinking_budget": "thinking" in params or "thinking_budget" in params,
         "supports_anthropic_api": False,
@@ -73,6 +92,25 @@ def map_record(r: dict) -> dict:
             "currency": "USD",
         },
     }
+
+
+def fetch_endpoint_model_ids(endpoint: str) -> set[str] | None:
+    """IDs served through one API surface, per the endpoints filter.
+
+    Returns None when the fetch fails; image-only models then keep
+    their flags unverified, as in _update_openrouter.map_model.
+    """
+    url = "https://openrouter.ai/api/v1/models?endpoints=" + quote(endpoint, safe="")
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "llmcapa-catalog-updater/0.5"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = json.loads(response.read().decode("utf-8"))
+        models = raw.get("data", raw)
+        return {str(m.get("id")) for m in models if m.get("id")}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def load_models(path: Path) -> list[dict]:
@@ -185,13 +223,17 @@ def preserve_curated_computer_use(entry: dict, previous: dict | None) -> dict:
 
 def main() -> None:
     records = load_models(SNAPSHOT)
+    chat_ids = fetch_endpoint_model_ids("/api/v1/chat/completions")
+    response_ids = fetch_endpoint_model_ids("/api/v1/responses")
     grouped: dict[str, list[dict]] = {}
     for r in records:
         model_id = r.get("id", "")
         if "/" not in model_id or model_id.startswith("~"):
             continue
         prefix = model_id.split("/", 1)[0]
-        grouped.setdefault(prefix, []).append(map_record(r))
+        grouped.setdefault(prefix, []).append(
+            map_record(r, chat_ids=chat_ids, response_ids=response_ids)
+        )
 
     # Supplement API discovery with public model pages. API records remain
     # authoritative; web-only records are added only when their IDs are absent.
@@ -199,7 +241,9 @@ def main() -> None:
         api_ids = {entry["model_id"] for entry in grouped[prefix]}
         for web_record in load_web_models(prefix):
             if web_record["id"] not in api_ids:
-                grouped[prefix].append(map_record(web_record))
+                grouped[prefix].append(
+                    map_record(web_record, chat_ids=chat_ids, response_ids=response_ids)
+                )
 
     # Keep provider catalogs isolated; only the OpenRouter aggregate is refreshed.
     updates: dict[str, int] = {}
@@ -226,7 +270,7 @@ def main() -> None:
             )
             openrouter_by_id[entry["model_id"].lower()] = entry
     for web_record in load_web_models():
-        entry = map_record(web_record)
+        entry = map_record(web_record, chat_ids=chat_ids, response_ids=response_ids)
         openrouter_by_id.setdefault(entry["model_id"].lower(), entry)
     openrouter_merged = sorted(
         openrouter_by_id.values(), key=lambda e: e["model_id"].lower()
