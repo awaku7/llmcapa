@@ -35,6 +35,10 @@ def map_record(r: dict) -> dict:
     completion = float(pricing.get("completion") or 0)
     aliases = [model_id.lower()]
     aliases.extend(ALIASES.get((prefix, native_id), []))
+    out_modalities = arch.get("output_modalities") or ["text"]
+    # Same rule as _update_openrouter.map_model: the chat transports
+    # need text output; image-only models keep the flags (unverified).
+    chat = "text" in out_modalities or "image" in out_modalities
     return {
         "provider": "openrouter",
         "model_id": model_id,
@@ -42,17 +46,17 @@ def map_record(r: dict) -> dict:
         "context_window": int(r.get("context_length") or 0),
         "max_output_tokens": int(top.get("max_completion_tokens") or 0),
         "input_modalities": arch.get("input_modalities") or ["text"],
-        "output_modalities": arch.get("output_modalities") or ["text"],
+        "output_modalities": out_modalities,
         "supports_function_calling": bool({"tools", "function_calling"} & params),
         "supports_json_mode": bool(
             {"response_format", "structured_outputs", "json_mode"} & params
         ),
         "supports_json_schema": True if "structured_outputs" in params else None,
-        "supports_streaming": True,
+        "supports_streaming": chat,
         "supports_vision": "image" in (arch.get("input_modalities") or []),
         "supports_reasoning": bool({"reasoning", "include_reasoning"} & params),
-        "supports_chat_completion": True,
-        "supports_responses_api": True,
+        "supports_chat_completion": chat,
+        "supports_responses_api": chat,
         "supports_reasoning_effort": "reasoning_effort" in params,
         "supports_thinking_budget": "thinking" in params or "thinking_budget" in params,
         "supports_anthropic_api": False,

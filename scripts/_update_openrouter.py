@@ -537,8 +537,21 @@ def map_model(raw: dict) -> dict:
         or bool(raw.get("reasoning"))
     )
     effort = "reasoning_effort" in params_set
-    streaming = True  # OpenRouter chat always streams-capable
-    chat = not has_embedding_out  # embeddings are not chat
+    decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
+    # Chat Completions and the Responses transport answer with text, so
+    # only text-output models are chat models. Models that output no
+    # text are served by dedicated endpoints instead (speech,
+    # transcription, video, rerank, embeddings, 3D generation).
+    # Image-only models are the exception: OpenRouter serves some of
+    # them through Chat Completions too, and the models API does not
+    # say which, so they keep the chat flags (unverified per model).
+    # A decision model curated as chat-reachable also keeps them.
+    chat = (
+        "text" in out_mod
+        or has_image_out
+        or bool((decision_spec or {}).get("chat_completion"))
+    )
+    streaming = chat
 
     pin = per_token_to_1m(pricing_raw.get("prompt"))
     pout = per_token_to_1m(pricing_raw.get("completion"))
@@ -740,10 +753,10 @@ def map_model(raw: dict) -> dict:
         "supports_vision": vision,
         "supports_reasoning": reasoning,
         "supports_chat_completion": chat,
-        # Gateway-wide transport capability: OpenRouter exposes
-        # POST /api/v1/responses (stateless) for every route, so this
-        # flag does not imply a model-native Responses API.
-        "supports_responses_api": True,
+        # The Responses transport answers with text like Chat
+        # Completions, so it follows the same output rule. (The flag
+        # records the gateway transport, not a model-native API.)
+        "supports_responses_api": chat,
         "supports_reasoning_effort": effort,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
@@ -760,7 +773,6 @@ def map_model(raw: dict) -> dict:
     if effort:
         row["reasoning_effort_values"] = list(DEFAULT_EFFORT)
 
-    decision_spec = OPENROUTER_DECISION_MODEL_META.get(mid)
     if decision_spec is not None or "decision" in out_mod:
         chat_decision = bool((decision_spec or {}).get("chat_completion"))
         if not chat_decision and "text" not in out_mod:
