@@ -227,6 +227,15 @@ print(voice.audio.speed_max)          # 4.0
 
 `AudioCapability` includes transcription, translation, diarization, timestamps, supported formats and MIME types, sample rates, voices, speed and output controls, streaming/Realtime support, and source URLs.
 
+Speech synthesis is recorded under two different output modalities. Some catalogs use the dedicated `speech` modality; others fold speech into the generic `audio` modality, which also covers music and sound effects. `audio_output` keeps its literal meaning and does not match the `speech` records, so use the `speech_generation` feature to find speech models under either recording:
+
+```python
+cap.supports("speech_generation")  # True for speech- and audio-recorded speech models
+cap.supports(Feature.LLMC_FEAT_SPEECH_GENERATION)
+```
+
+Every record with a `speech` output modality carries a `cap.audio` block. For `audio`-recorded models, the block's `speech_generation` field is what the feature reads. Music models are not speech models: their blocks record `music_generation` instead.
+
 ### Detailed video input/output metadata
 
 Models with video modalities expose generation, understanding, and editing metadata through `cap.video`.
