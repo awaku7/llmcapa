@@ -303,6 +303,67 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
     assert "particle-ai" in llmcapa.providers()
 
 
+def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
+    models = llmcapa.list_models(provider="fish-audio")
+    assert len(models) == 14
+    assert all(cap.provider == "fish-audio" for cap in models)
+    assert llmcapa.list_models(provider="fish") == models
+    assert llmcapa.list_models(provider="fishaudio") == models
+
+    s3 = llmcapa.get("s3-pro", provider="fish-audio")
+    # TTS is billed per UTF-8 byte, not per token or character.
+    assert s3.pricing is None
+    assert s3.extra["price_per_1m_bytes"] == 15.0
+    assert s3.supports("speech_generation")
+    assert not s3.supports("audio_output")
+    assert s3.audio is not None and s3.audio.voice_cloning is True
+
+    free = llmcapa.get("s3-pro-free", provider="fish")
+    assert free.extra["price_per_1m_bytes"] == 0.0
+
+    stt = llmcapa.get("transcribe-2-pro", provider="fish-audio")
+    assert stt.extra["price_per_hour"] == 0.06
+    assert stt.audio is not None and stt.audio.transcription is True
+    assert stt.audio.diarization is True
+
+    realtime = llmcapa.get("realtime-1-mini", provider="fish-audio")
+    assert realtime.supports_chat_completion
+    assert realtime.pricing["input_per_1m"] == 1.0
+    assert realtime.extra["audio_output_per_1m"] == 20.0
+    assert realtime.extra["price_per_session_hour"] == 1.2
+
+    assert llmcapa.get("s1", provider="fish-audio").deprecated
+
+
+def test_elevenlabs_provider_models_are_bundled_and_provider_scoped():
+    models = llmcapa.list_models(provider="elevenlabs")
+    assert len(models) == 33
+    assert all(cap.provider == "elevenlabs" for cap in models)
+    assert llmcapa.list_models(provider="eleven-labs") == models
+
+    v4 = llmcapa.get("eleven_v4", provider="elevenlabs")
+    # TTS is billed per character: $0.08 per 1,000 characters.
+    assert v4.pricing is None
+    assert v4.extra["price_per_1m_chars"] == 80.0
+    assert v4.supports("speech_generation")
+    assert v4.audio is not None and v4.audio.voice_cloning is True
+
+    # No published API price: the record carries no price at all.
+    v1 = llmcapa.get("eleven_multilingual_v1", provider="elevenlabs")
+    assert "price_per_1m_chars" not in v1.extra
+
+    scribe = llmcapa.get("scribe_v3", provider="elevenlabs")
+    assert scribe.extra["price_per_hour"] == 0.20
+    assert scribe.audio is not None and scribe.audio.transcription is True
+
+    changer = llmcapa.get("eleven_voice_changer_v1_multilingual", provider="elevenlabs")
+    assert changer.model_id == "eleven_multilingual_sts_v2"
+
+    realtime = llmcapa.get("eleven_realtime_v1_mini", provider="elevenlabs")
+    assert realtime.pricing["output_per_1m"] == 6.0
+    assert realtime.extra["price_per_minute"] == 0.08
+
+
 def test_get_unknown():
     with pytest.raises(ModelNotFoundError):
         llmcapa.get("this-model-does-not-exist")
@@ -323,6 +384,8 @@ def test_providers():
     assert "cloudflare-workers-ai" in p
     assert "vllm" in p
     assert "novita" in p
+    assert "fish-audio" in p
+    assert "elevenlabs" in p
 
 
 def test_list_all():

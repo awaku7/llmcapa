@@ -114,6 +114,8 @@ class Registry:
         # Modellix is a gateway with its own provider/name model IDs.
         "modellix": ["modellix-ai"],
         "fal": ["fal-ai"],
+        "fish-audio": ["fish", "fishaudio"],
+        "elevenlabs": ["eleven-labs"],
         "cloudflare-workers-ai": ["cloudflare", "workers-ai"],
         "particle-ai": ["particle"],
         # mdx.MaaS exposes models through an OpenAI-compatible inference API.
@@ -312,10 +314,7 @@ class Registry:
             if not cls._unknown_inheritable_value(capability, field):
                 continue
             base_value = getattr(base, field)
-            if (
-                field in base_missing
-                or cls._unknown_inheritable_value(base, field)
-            ):
+            if field in base_missing or cls._unknown_inheritable_value(base, field):
                 continue
             value = deepcopy(base_value)
             if field == "computer_use" and value is not None:
