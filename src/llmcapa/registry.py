@@ -314,10 +314,7 @@ class Registry:
             if not cls._unknown_inheritable_value(capability, field):
                 continue
             base_value = getattr(base, field)
-            if (
-                field in base_missing
-                or cls._unknown_inheritable_value(base, field)
-            ):
+            if field in base_missing or cls._unknown_inheritable_value(base, field):
                 continue
             value = deepcopy(base_value)
             if field == "computer_use" and value is not None:

@@ -356,9 +356,7 @@ def test_elevenlabs_provider_models_are_bundled_and_provider_scoped():
     assert scribe.extra["price_per_hour"] == 0.20
     assert scribe.audio is not None and scribe.audio.transcription is True
 
-    changer = llmcapa.get(
-        "eleven_voice_changer_v1_multilingual", provider="elevenlabs"
-    )
+    changer = llmcapa.get("eleven_voice_changer_v1_multilingual", provider="elevenlabs")
     assert changer.model_id == "eleven_multilingual_sts_v2"
 
     realtime = llmcapa.get("eleven_realtime_v1_mini", provider="elevenlabs")
