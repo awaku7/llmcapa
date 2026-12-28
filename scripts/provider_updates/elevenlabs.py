@@ -18,6 +18,7 @@ models) carry no price.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -368,7 +369,10 @@ def verify_roster(models_markdown: str, dubbing_markdown: str) -> None:
     for spec in MODEL_SPECS:
         model_id = str(spec["model_id"])
         page = dubbing_markdown if spec.get("roster") == "dubbing" else models_markdown
-        if model_id not in page:
+        # Match whole identifiers only: a bare substring check would let
+        # eleven_v4 pass on the strength of eleven_v4_turbo alone.
+        pattern = rf"(?<![A-Za-z0-9_]){re.escape(model_id)}(?![A-Za-z0-9_])"
+        if not re.search(pattern, page):
             raise ValueError(
                 f"ElevenLabs official docs no longer list {model_id}; "
                 "review MODEL_SPECS before refreshing"
@@ -464,6 +468,10 @@ def merge_inventory(
         row = dict(old_by_id.get(key) or {})
         row.update(fresh)
         extra = dict(old_by_id.get(key, {}).get("extra") or {})
+        # Spec-stamped values are re-derived on every run. A key the fresh
+        # record no longer carries must not survive from the previous one.
+        for stale_key in (*_PRICE_KEYS, "max_characters_per_request"):
+            extra.pop(stale_key, None)
         extra.update(fresh.get("extra") or {})
         extra["official_source_checked_at"] = checked_at
         row["extra"] = extra

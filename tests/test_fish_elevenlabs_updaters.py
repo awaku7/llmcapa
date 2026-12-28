@@ -203,3 +203,63 @@ def test_elevenlabs_roster_verification_fails_closed():
             dubbing_page.replace("dubbing_v2", "dubbing_v9"),
             checked_at="2026-12-28",
         )
+
+
+def test_elevenlabs_roster_match_needs_a_whole_identifier():
+    updater = _load_provider_updater("elevenlabs")
+    models_page, dubbing_page = _elevenlabs_pages(updater)
+    # Drop only the standalone eleven_v4 line. eleven_v4_turbo stays on
+    # the page, so a substring check would wrongly pass.
+    page_without_v4 = models_page.replace("eleven_v4\n", "", 1)
+    assert "eleven_v4_turbo" in page_without_v4
+    with pytest.raises(ValueError, match="eleven_v4"):
+        updater.parse_inventory(page_without_v4, dubbing_page, checked_at="2026-12-28")
+
+
+def test_fish_merge_drops_stale_price_keys():
+    updater = _load_provider_updater("fish-audio")
+    previous = updater.parse_inventory(
+        FISH_PRICING, today=date(2026, 12, 28), checked_at="2026-12-28"
+    )
+    for record in previous:
+        if record["model_id"] == "s3-pro":
+            record["extra"]["curated_note"] = "kept"
+    current = updater.parse_inventory(
+        FISH_PRICING, today=date(2027, 2, 1), checked_at="2027-02-01"
+    )
+    merged = {
+        record["model_id"]: record
+        for record in updater.merge_inventory(
+            current, previous, checked_at="2027-02-01"
+        )
+    }
+    # transcribe-1 is retired from 2027: its old hourly rate must not
+    # survive the merge under a fresh checked_at.
+    assert "price_per_hour" not in merged["transcribe-1"]["extra"]
+    # Live prices and unrelated curated keys still carry over.
+    assert merged["s3-pro"]["extra"]["price_per_1m_bytes"] == 15.0
+    assert merged["s3-pro"]["extra"]["curated_note"] == "kept"
+    assert merged["transcribe-2-pro"]["extra"]["price_per_hour"] == 0.16
+
+
+def test_elevenlabs_merge_drops_stale_price_keys():
+    updater = _load_provider_updater("elevenlabs")
+    models_page, dubbing_page = _elevenlabs_pages(updater)
+    previous = updater.parse_inventory(
+        models_page, dubbing_page, checked_at="2026-12-28"
+    )
+    for record in previous:
+        if record["model_id"] == "scribe_v1":
+            record["extra"]["price_per_hour"] = 0.20
+    current = updater.parse_inventory(
+        models_page, dubbing_page, checked_at="2026-12-29"
+    )
+    merged = {
+        record["model_id"]: record
+        for record in updater.merge_inventory(
+            current, previous, checked_at="2026-12-29"
+        )
+    }
+    # scribe_v1 has no published price; an injected stale one must go.
+    assert "price_per_hour" not in merged["scribe_v1"]["extra"]
+    assert merged["eleven_v4"]["extra"]["price_per_1m_chars"] == 80.0

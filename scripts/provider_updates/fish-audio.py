@@ -427,6 +427,16 @@ def parse_inventory(
     return records
 
 
+_PRICE_KEYS = (
+    "price_per_1m_bytes",
+    "price_per_hour",
+    "price_per_session_hour",
+    "price_per_request",
+    "audio_input_per_1m",
+    "audio_output_per_1m",
+)
+
+
 def merge_inventory(
     current: list[dict[str, Any]],
     previous: list[dict[str, Any]],
@@ -446,6 +456,11 @@ def merge_inventory(
         row = dict(old_by_id.get(key) or {})
         row.update(fresh)
         extra = dict(old_by_id.get(key, {}).get("extra") or {})
+        # Prices are re-derived from the official pricing page on every
+        # run. A price key the fresh record no longer carries (e.g. a
+        # retired model's dated rate) must not survive from the old one.
+        for price_key in _PRICE_KEYS:
+            extra.pop(price_key, None)
         extra.update(fresh.get("extra") or {})
         extra["official_source_checked_at"] = checked_at
         row["extra"] = extra
