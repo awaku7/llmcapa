@@ -840,6 +840,60 @@ def test_relace_scraper_parses_public_model_table_and_product_model_ids():
     assert deepseek["pricing"]["input_per_1m"] == 0.065
 
 
+def test_relace_scraper_accepts_current_id_column():
+    updater = _load_provider_update("relace")
+    docs = {
+        "open_models": """| Model | ID | Context |
+|-------|----|--------:|
+| DeepSeek V4.1 Flash 1214 | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | 1M |
+| Kimi K3.1 Pro | `moonshotai/kimi-k3.1-pro` | 1M |
+| GLM 5.3 | `z-ai/glm-5.3` | 1M |
+""",
+        "apply": "The current apply model is `relace-apply-3`.",
+        "search": "Run the Fast Agentic Search model (`relace-search`).",
+    }
+
+    rows = updater.parse_model_inventory(docs)
+
+    assert {row["model_id"] for row in rows} == {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        "moonshotai/kimi-k3.1-pro",
+        "z-ai/glm-5.3",
+        "relace-apply-3",
+        "relace-search",
+    }
+    assert updater._model_table_has_ids(docs["open_models"])
+    assert not updater._model_table_has_ids("| Model | Context |\n|---|---|\n")
+
+
+def test_relace_unpriced_current_docs_preserve_known_cached_rate():
+    updater = _load_provider_update("relace")
+    docs = {
+        "open_models": """| Model | ID | Context |
+|-------|----|--------:|
+| DeepSeek V4.1 Flash 1214 | `deepseek-ai/DeepSeek-V4.1-Flash-1214` | 1M |
+""",
+        "apply": "The current apply model is `relace-apply-3`.",
+        "search": "Run the Fast Agentic Search model (`relace-search`).",
+    }
+    snapshot = next(
+        row
+        for row in updater.parse_model_inventory(docs)
+        if row["model_id"] == "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    )
+    previous = {
+        "provider": "relace",
+        "model_id": snapshot["model_id"],
+        "extra": {"cached_input_per_1m": 0.06},
+        "pricing": {"input_per_1m": 0.3, "output_per_1m": 1.2},
+    }
+
+    [merged] = updater.merge_inventory([snapshot], [previous], "2026-12-28")
+
+    assert merged["extra"]["cached_input_per_1m"] == 0.06
+    assert merged["pricing"] == {"input_per_1m": 0.3, "output_per_1m": 1.2}
+
+
 def test_sakana_scraper_reads_public_model_parameters_without_api_credentials():
     updater = _load_provider_update("sakana")
     docs = {

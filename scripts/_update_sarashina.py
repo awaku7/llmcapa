@@ -350,16 +350,76 @@ def _parse_model_parameter_required(text: str) -> bool:
 
 
 def _parse_embedding_page(text: str) -> dict:
-    dimensions = re.search(r"(\d[\d,]*)\s*次元", text)
-    max_input = re.search(r"([\d,]+)トークンまで入力可能", text)
-    if dimensions is None or max_input is None:
-        raise ValueError("sarashina embeddings page is missing expected details")
+    reference = _parse_reference_page(text)
+    input_start = text.rfind("モデルごとの入力形式")
+    input_end = text.find("画像の仕様", input_start)
+    vector_start = text.rfind("モデルごとのベクトル")
+    vector_end = text.find("ベクトルの類似度について", vector_start)
+    if min(input_start, input_end, vector_start, vector_end) < 0:
+        raise ValueError("sarashina embeddings page is missing model detail tables")
+    input_table = text[input_start:input_end]
+    vector_table = text[vector_start:vector_end]
+
+    def model_segment(source: str, model_id: str) -> str:
+        start = source.find(model_id)
+        if start < 0:
+            raise ValueError(
+                f"sarashina embeddings page is missing details for {model_id}"
+            )
+        other_starts = [
+            source.find(other_id, start + len(model_id))
+            for other_id in reference["models"]
+            if other_id != model_id
+        ]
+        end = min((index for index in other_starts if index >= 0), default=len(source))
+        return source[start:end]
+
+    model_specs = {}
+    for model_id in reference["models"]:
+        input_details = model_segment(input_table, model_id)
+        token_matches = re.findall(r"([\d,]+)\s*トークン", input_details)
+        if not token_matches:
+            raise ValueError(
+                f"sarashina embeddings page is missing input limit for {model_id}"
+            )
+        max_items_match = re.search(r"最大([\d,]+)件", input_details)
+        if max_items_match is not None:
+            max_input_items = _number(max_items_match.group(1))
+        elif "1件" in input_details or "リクエストを分けてください" in input_details:
+            max_input_items = 1
+        else:
+            raise ValueError(
+                f"sarashina embeddings page is missing batch limit for {model_id}"
+            )
+
+        if "画像とテキストの組み合わせ" in input_details or (
+            "画像のみ" in input_details and "テキストのみ" in input_details
+        ):
+            input_modalities = ["text", "image"]
+        elif "画像には対応していません" in input_details:
+            input_modalities = ["text"]
+        else:
+            raise ValueError(
+                f"sarashina embeddings page is missing input modalities for {model_id}"
+            )
+
+        vector_details = model_segment(vector_table, model_id)
+        dimensions = re.search(r"\s([\d,]+)\s", vector_details)
+        if dimensions is None:
+            raise ValueError(
+                f"sarashina embeddings page is missing dimensions for {model_id}"
+            )
+        model_specs[model_id] = {
+            "dimensions": _number(dimensions.group(1)),
+            "max_input_tokens": _number(token_matches[-1]),
+            "max_input_items": max_input_items,
+            "input_modalities": input_modalities,
+            "normalized": _parse_normalized(vector_details),
+            "distance_metrics": _parse_distance_metrics(text),
+        }
     return {
-        **_parse_reference_page(text),
-        "dimensions": _number(dimensions.group(1)),
-        "max_input_tokens": _number(max_input.group(1)),
-        "normalized": _parse_normalized(text),
-        "distance_metrics": _parse_distance_metrics(text),
+        **reference,
+        "model_specs": model_specs,
     }
 
 
@@ -526,8 +586,18 @@ def parse_docs(pages: dict[str, str]) -> dict:
     for model_id, class_name in classes.items():
         by_class[class_name].append(model_id)
     embedding = references["embedding"]
-    if embedding["max_input_tokens"] != limits[by_class["embedding"][0]][0]:
-        raise ValueError("sarashina embedding token limit disagrees across pages")
+    embedding_ids = by_class["embedding"]
+    embedding_specs = embedding.get("model_specs", {})
+    if set(embedding_specs) != set(embedding_ids):
+        raise ValueError("sarashina embeddings API models lack per-model specifications")
+    embedding_task_types: dict[str, list[str]] = {}
+    for model_id in embedding_ids:
+        spec = embedding_specs[model_id]
+        if spec["max_input_tokens"] != limits[model_id][0]:
+            raise ValueError(
+                f"sarashina embedding token limit disagrees across pages for {model_id}"
+            )
+        embedding_task_types[model_id] = _task_types(sections[displays[model_id]])
     rerank = references["rerank"]
     if rerank["pair_tokens"] != limits[by_class["rerank"][0]][0]:
         raise ValueError("sarashina rerank token limit disagrees across pages")
@@ -562,9 +632,8 @@ def parse_docs(pages: dict[str, str]) -> dict:
         "references": references,
         "guard_id": guard_id,
         "guard_categories": guard_categories,
-        "embedding_task_types": _task_types(
-            sections[displays[by_class["embedding"][0]]]
-        ),
+        "embedding_task_types_by_model": embedding_task_types,
+        "embedding_task_types": embedding_task_types[embedding_ids[0]],
         "rerank_task_types": _task_types(sections[displays[by_class["rerank"][0]]]),
         "discontinued": _parse_discontinued(texts["models"], roster),
     }
@@ -713,30 +782,35 @@ def _chat_model(docs: dict, model_id: str, checked_at: str) -> dict:
 
 def _embedding_model(docs: dict, model_id: str, checked_at: str) -> dict:
     page = docs["references"]["embedding"]
+    spec = page["model_specs"][model_id]
     context = docs["limits"][model_id][0]
+    extra = {
+        "max_input_items_per_request": spec["max_input_items"],
+        "task_types": docs["embedding_task_types_by_model"][model_id],
+    }
+    if spec["input_modalities"] == ["text"]:
+        extra["max_input_texts_per_request"] = spec["max_input_items"]
     return _base_model(
         model_id,
         display_name=docs["displays"][model_id],
         context_window=context,
         max_output_tokens=0,
-        input_modalities=["text"],
+        input_modalities=spec["input_modalities"],
         output_modalities=["embedding"],
+        supports_vision="image" in spec["input_modalities"],
         endpoint=_endpoint(page["path"], PROTOCOLS["embedding"], DOCS["embedding"]),
         source_pages=_sources(docs, "embedding"),
         checked_at=checked_at,
         rpm=docs["roster"][model_id],
-        extra={
-            "max_input_texts_per_request": 1,
-            "task_types": docs["embedding_task_types"],
-        },
+        extra=extra,
         embedding={
             "embedding": True,
-            "dimensions": page["dimensions"],
-            "max_input_tokens": page["max_input_tokens"],
-            "max_input_items": 1,
+            "dimensions": spec["dimensions"],
+            "max_input_tokens": spec["max_input_tokens"],
+            "max_input_items": spec["max_input_items"],
             "output_formats": ["float"],
-            "normalized": page["normalized"],
-            "distance_metrics": page["distance_metrics"],
+            "normalized": spec["normalized"],
+            "distance_metrics": spec["distance_metrics"],
             "source_url": DOCS["embedding"],
             "checked_at": checked_at,
             "status": "documented",

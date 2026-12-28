@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling>=1.28"]
+requires = ["hatchling>=1.28,<1.30"]
 build-backend = "hatchling.build"
 
 [project]
 name = "llmcapa"
-version = "0.6.30"
+version = "0.6.31"
 description = "Lookup capabilities (context window, modalities, features) of various LLM models offline."
 readme = "README.md"
 license = { file = "LICENSE" }

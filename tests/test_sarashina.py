@@ -20,11 +20,13 @@ CURRENT_MODELS = {
     "sarashina3-nano",
     "sarashina3-guard",
     "sarashina3-embedding",
+    "sarashina3.2v-embedding",
     "sarashina3-rerank",
     "sarashina3.2-translate",
     "sarashina3.2-tts",
     "sarashina3.2-asr",
 }
+CURRENT_DOC_MODELS = CURRENT_MODELS
 
 
 def test_sarashina_catalog_is_registered_with_documented_capabilities() -> None:
@@ -138,6 +140,7 @@ Sarashina3.2v nano thinking 画像を読み取れる高速・軽量な思考マ�
 Sarashina3 nano 高速・軽量な対話・抽出モデル 128k トークン
 Sarashina3 guard 入力テキストの安全性を判定するモデレーション専用モデル 64k トークン
 Sarashina3 embedding 日本語の文脈理解に特化したベクトル化モデル 8,000 トークン
+Sarashina3.2v embedding テキストと画像をベクトル化するマルチモーダルモデル 1つの入力につき 8,000 トークン
 Sarashina3 rerank 日本語の文脈理解に特化したリランキングモデル 8,000 トークン（クエリ＋最長文書の合計）
 Sarashina3.2 translate 翻訳特化モデル 5,000 文字
 Sarashina3.2 TTS 音声合成モデル 700 文字
@@ -150,6 +153,8 @@ Sarashina3 nano 高速・軽量な対話モデルです。
 Sarashina3 guard 入力テキストの安全性を判定するモデレーション専用モデルです。
 有害カテゴリ一覧 暴言(T1)、差別(T2)、有害表現(T3)
 Sarashina3 embedding テキストをベクトル（1536次元）に変換するモデルです。
+7つの Task Type 最適化 : RETRIEVAL_DOCUMENT , RETRIEVAL_QUERY , QUESTION_ANSWERING , FACT_VERIFICATION , SEMANTIC_SIMILARITY , CLASSIFICATION , CLUSTERING から選択できます。
+Sarashina3.2v embedding テキストと画像をベクトル（2560次元）に変換するモデルです。
 7つの Task Type 最適化 : RETRIEVAL_DOCUMENT , RETRIEVAL_QUERY , QUESTION_ANSWERING , FACT_VERIFICATION , SEMANTIC_SIMILARITY , CLASSIFICATION , CLUSTERING から選択できます。
 Sarashina3 rerank クエリと文書の関連度スコアを計算するモデルです。
 5つの Task Type 最適化 : GENERAL_RETRIEVAL , GENERAL_QA , NEWS_RETRIEVAL , SEMANTIC_SIMILARITY , CUSTOMIZE から選択できます。
@@ -175,10 +180,16 @@ Response Format オブジェクト type string ✅ 出力形式。 "text" , "jso
 """,
         "embedding": """
 エンドポイント POST https://api.sarashina.ai/v1/embeddings
-サポートモデル sarashina3-embedding リクエストパラメータ
-input string – ✅ ベクトル化されるテキスト。内部のトークナイザーで8,000トークンまで入力可能です。
-embedding array of float 1536 次元 の数値配列。類似度計算にはコサイン類似度を使用してください。
-出力されるベクトルは正規化されていません（ノルムは 1 ではありません）。
+サポートモデル sarashina3-embedding sarashina3.2v-embedding リクエストパラメータ
+モデルごとの入力形式
+sarashina3-embedding テキスト1件を文字列で指定します。配列と画像には対応していません。複数のテキストを処理する場合はリクエストを分けてください。8,000トークン
+sarashina3.2v-embedding 文字列、構造化入力、またはそれらの配列を指定します。テキストのみ、画像のみ、画像とテキストの組み合わせに対応しています。1つの入力につき8,000トークン
+なお、sarashina3.2v-embedding では input 配列で最大64件の入力をまとめてベクトル化できます。sarashina3-embedding では配列による一括指定に対応していません。
+画像の仕様
+モデルごとのベクトル
+sarashina3-embedding 1536 正規化されていません（ノルムは 1 ではありません）
+sarashina3.2v-embedding 2560 L2 正規化されています（ノルムは 1 です）
+ベクトルの類似度について 類似度の計算にはコサイン類似度を使用してください。
 """,
         "rerank": """
 エンドポイント POST https://api.sarashina.ai/v1/rerank
@@ -211,15 +222,16 @@ response_format string json – レスポンス形式。 json 、 text 、 verbo
         "rate_limits": """
 レート制限 制限値 モデルごとの制限値
 モデル 1分あたりの最大リクエスト数（RPM）
-sarashina3.2-mini-thinking 30
-sarashina3.2v-nano-thinking 30
-sarashina3-nano 60
-sarashina3-guard 6
-sarashina3-embedding 60
+sarashina3.2-mini-thinking 60
+sarashina3.2v-nano-thinking 60
+sarashina3-nano 120
+sarashina3-guard 120
+sarashina3-embedding 120
+sarashina3.2v-embedding 120
 sarashina3-rerank 60
 sarashina3.2-translate 60
-sarashina3.2-tts 6
-sarashina3.2-asr 30
+sarashina3.2-tts 30
+sarashina3.2-asr 60
 本制限は1秒ごとのリクエスト数ではなく、60秒間の累計リクエスト数に基づいて判定されます。
 """,
     }
@@ -229,7 +241,7 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
     pages = _fixture_pages()
     catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
     models = {model["model_id"]: model for model in catalog["models"]}
-    assert set(models) == CURRENT_MODELS
+    assert set(models) == CURRENT_DOC_MODELS
     assert all(
         model["pricing"]
         == {"input_per_1m": 0.0, "output_per_1m": 0.0, "currency": "JPY"}
@@ -246,7 +258,7 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
         "medium",
         "high",
     ]
-    assert thinking["extra"]["requests_per_minute"] == 30
+    assert thinking["extra"]["requests_per_minute"] == 60
     assert thinking["extra"]["supported_response_formats"] == [
         "text",
         "json_object",
@@ -262,6 +274,17 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
     assert embedding["embedding"]["dimensions"] == 1_536
     assert embedding["embedding"]["normalized"] is False
     assert embedding["extra"]["task_types"][1] == "RETRIEVAL_QUERY"
+    assert embedding["input_modalities"] == ["text"]
+    assert embedding["embedding"]["max_input_items"] == 1
+
+    image_embedding = models["sarashina3.2v-embedding"]
+    assert image_embedding["embedding"]["dimensions"] == 2_560
+    assert image_embedding["embedding"]["max_input_tokens"] == 8_000
+    assert image_embedding["embedding"]["max_input_items"] == 64
+    assert image_embedding["embedding"]["normalized"] is True
+    assert image_embedding["input_modalities"] == ["text", "image"]
+    assert image_embedding["supports_vision"] is True
+    assert "RETRIEVAL_QUERY" in image_embedding["extra"]["task_types"]
 
     rerank = models["sarashina3-rerank"]
     assert rerank["rerank"]["max_documents"] == 20
@@ -277,7 +300,7 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
     assert tts["extra"]["endpoints"][0]["path"] == "/audio/speech"
     assert tts["extra"]["voice_values"] == ["ja_f_1", "ja_f_2", "ja_m_1"]
     assert tts["extra"]["speed_range"] == [0.25, 4.0]
-    assert tts["extra"]["requests_per_minute"] == 6
+    assert tts["extra"]["requests_per_minute"] == 30
 
     asr = models["sarashina3.2-asr"]
     assert asr["extra"]["endpoints"][0]["path"] == "/audio/transcriptions"
@@ -296,7 +319,7 @@ def test_sarashina_updater_derives_catalog_from_docs() -> None:
 
 def test_sarashina_updater_fails_closed_when_docs_disagree() -> None:
     pages = _fixture_pages()
-    pages["rate_limits"] = pages["rate_limits"].replace("sarashina3.2-asr 30\n", "")
+    pages["rate_limits"] = pages["rate_limits"].replace("sarashina3.2-asr 60\n", "")
     pages["models"] = pages["models"].replace(
         "Sarashina3.2 ASR 音声認識モデル 60 秒\n", ""
     )
@@ -319,8 +342,8 @@ def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
     # An explicit affirmative statement yields True.
     pages = _fixture_pages()
     pages["embedding"] = pages["embedding"].replace(
-        "出力されるベクトルは正規化されていません（ノルムは 1 ではありません）。",
-        "出力されるベクトルは正規化されています（ノルムは 1 です）。",
+        "正規化されていません（ノルムは 1 ではありません）",
+        "正規化されています（ノルムは 1 です）",
     )
     catalog = _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
     models = {model["model_id"]: model for model in catalog["models"]}
@@ -329,8 +352,8 @@ def test_sarashina_embedding_normalized_requires_explicit_statement() -> None:
     # No statement at all must fail closed, not silently become True.
     pages = _fixture_pages()
     pages["embedding"] = pages["embedding"].replace(
-        "出力されるベクトルは正規化されていません（ノルムは 1 ではありません）。\n",
-        "",
+        "sarashina3-embedding 1536 正規化されていません（ノルムは 1 ではありません）",
+        "sarashina3-embedding 1536",
     )
     with pytest.raises(ValueError, match="normalization"):
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")
@@ -451,7 +474,7 @@ def test_sarashina_derived_fields_require_explicit_statements() -> None:
     # not silently publish an empty metric list.
     pages = _fixture_pages()
     pages["embedding"] = pages["embedding"].replace(
-        "類似度計算にはコサイン類似度を使用してください。", ""
+        "類似度の計算にはコサイン類似度を使用してください。", ""
     )
     with pytest.raises(ValueError, match="distance metric"):
         _update_sarashina.catalog_from_docs(pages, checked_at="2026-10-14")

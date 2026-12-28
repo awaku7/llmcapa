@@ -305,7 +305,7 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
 
 def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
     models = llmcapa.list_models(provider="fish-audio")
-    assert len(models) == 14
+    assert len(models) == 12
     assert all(cap.provider == "fish-audio" for cap in models)
     assert llmcapa.list_models(provider="fish") == models
     assert llmcapa.list_models(provider="fishaudio") == models
@@ -332,12 +332,14 @@ def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
     assert realtime.extra["audio_output_per_1m"] == 20.0
     assert realtime.extra["price_per_session_hour"] == 1.2
 
-    assert llmcapa.get("s1", provider="fish-audio").deprecated
+    for retired_model in ("s1", "transcribe-1"):
+        with pytest.raises(ModelNotFoundError):
+            llmcapa.get(retired_model, provider="fish-audio")
 
 
 def test_elevenlabs_provider_models_are_bundled_and_provider_scoped():
     models = llmcapa.list_models(provider="elevenlabs")
-    assert len(models) == 33
+    assert len(models) == 31
     assert all(cap.provider == "elevenlabs" for cap in models)
     assert llmcapa.list_models(provider="eleven-labs") == models
 
@@ -362,6 +364,10 @@ def test_elevenlabs_provider_models_are_bundled_and_provider_scoped():
     realtime = llmcapa.get("eleven_realtime_v1_mini", provider="elevenlabs")
     assert realtime.pricing["output_per_1m"] == 6.0
     assert realtime.extra["price_per_minute"] == 0.08
+
+    for retired_model in ("eleven_text_to_sound_v2", "music_v1"):
+        with pytest.raises(ModelNotFoundError):
+            llmcapa.get(retired_model, provider="elevenlabs")
 
 
 def test_get_unknown():

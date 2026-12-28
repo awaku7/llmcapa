@@ -627,7 +627,11 @@ def validate_refreshed_catalog(
                 word in key.casefold()
                 for word in ("price", "pricing", "cost", "rate", "billing")
             )
-            if is_billing_field and key not in enumerated_billing_fields:
+            if (
+                is_billing_field
+                and key != "officially_enumerated_billing_fields"
+                and key not in enumerated_billing_fields
+            ):
                 _protect_known_pricing(
                     known_value, refreshed_extra.get(key), model_id, key
                 )
@@ -666,6 +670,7 @@ def compare_catalogs(
     updated: dict[str, Any],
     *,
     allow_mass_removal: bool = False,
+    allowed_removals: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     old = model_index(previous)
     new = model_index(updated)
@@ -680,7 +685,13 @@ def compare_catalogs(
     # An upstream HTTP error or parser regression must not empty a catalog.
     # The Hugging Face selection is exempt: its cutoffs are the inclusion
     # rule, so a large removal is the rule working, not an upstream failure.
-    if not allow_mass_removal and len(removed) > max(1, len(old) // 5):
+    explicitly_allowed = {model_id.lower() for model_id in allowed_removals}
+    actual_removals = {model_id.lower() for model_id in removed}
+    if (
+        not allow_mass_removal
+        and len(removed) > max(1, len(old) // 5)
+        and not actual_removals <= explicitly_allowed
+    ):
         raise ValueError(
             f"suspicious deletion: {len(removed)} of {len(old)} old models"
         )
@@ -1018,7 +1029,10 @@ def run_provider(
             allowed_removals |= set(model_index(previous))
         validate_refreshed_catalog(previous, updated, allowed_removals)
         diff = compare_catalogs(
-            previous, updated, allow_mass_removal=provider == "huggingface"
+            previous,
+            updated,
+            allow_mass_removal=provider == "huggingface",
+            allowed_removals=allowed_removals,
         )
         if any(diff.values()):
             # Stage on the final validated diff, not on the updater's

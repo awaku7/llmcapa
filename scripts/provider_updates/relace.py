@@ -41,7 +41,7 @@ def fetch_inventory() -> dict[str, str]:
         "search": _fetch_markdown(SEARCH_SOURCE),
     }
     if (
-        "Slug" not in pages["open_models"]
+        not _model_table_has_ids(pages["open_models"])
         or "relace-apply-3" not in pages["apply"]
         or "relace-search" not in pages["search"]
     ):
@@ -53,6 +53,35 @@ def fetch_inventory() -> dict[str, str]:
 
 def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _model_table_columns(table: str) -> dict[str, int] | None:
+    """Return columns for the documented Model / Slug-or-ID table."""
+    for line in table.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [cell.casefold() for cell in _cells(line)]
+        if (
+            cells
+            and cells[0] == "model"
+            and ("slug" in cells or "id" in cells)
+        ):
+            return {name: position for position, name in enumerate(cells)}
+    return None
+
+
+def _model_table_has_ids(table: str) -> bool:
+    columns = _model_table_columns(table)
+    if columns is None:
+        return False
+    id_column = columns.get("slug", columns.get("id"))
+    return any(
+        line.lstrip().startswith("|")
+        and len(cells := _cells(line)) == len(columns)
+        and id_column < len(cells)
+        and re.search(r"`[^`]+`", cells[id_column]) is not None
+        for line in table.splitlines()
+    )
 
 
 def _number(value: str) -> float | None:
@@ -79,24 +108,20 @@ def parse_model_inventory(docs: dict[str, str]) -> list[dict]:
     if not isinstance(docs, dict):
         raise TypeError("Relace scraper expects public docs pages")
     table = docs.get("open_models", "")
-    header: list[str] | None = None
+    index = _model_table_columns(table)
+    if index is None:
+        raise ValueError("Relace public docs have no Model/Slug-or-ID table")
+    id_column = "slug" if "slug" in index else "id"
     result: dict[str, dict] = {}
     for line in table.splitlines():
         if not line.lstrip().startswith("|"):
             continue
         cells = _cells(line)
-        if (
-            cells
-            and cells[0].casefold() == "model"
-            and any("slug" in cell.casefold() for cell in cells)
-        ):
-            header = [cell.casefold() for cell in cells]
+        if [cell.casefold() for cell in cells] == list(index):
             continue
-        if header is None or len(cells) != len(header):
+        if len(cells) != len(index):
             continue
-        index = {name: position for position, name in enumerate(header)}
-        slug_cell = cells[index["slug"]]
-        ids = re.findall(r"`([^`]+)`", slug_cell)
+        ids = re.findall(r"`([^`]+)`", cells[index[id_column]])
         if not ids:
             continue
         model_id = ids[0].strip()
@@ -222,10 +247,11 @@ def merge_inventory(
                 "official_source_checked_at": checked_at,
                 "official_spec_refresh": "official_relace_public_docs_inventory",
                 "base_url": BASE_URL,
-                "cached_input_per_1m": snapshot.get("cached_input_per_1m"),
                 "not_listed_in_current_docs": False,
             }
         )
+        if snapshot.get("cached_input_per_1m") is not None:
+            extra["cached_input_per_1m"] = snapshot["cached_input_per_1m"]
         if snapshot["model_id"] == "relace-apply-3":
             extra["official_source"] = APPLY_SOURCE
         elif snapshot["model_id"] == "relace-search":

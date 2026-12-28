@@ -87,6 +87,30 @@ def test_mass_deletion_is_rejected():
         refresh.compare_catalogs(previous, updated)
 
 
+def test_mass_deletion_is_allowed_when_every_removed_id_is_explicitly_allowed():
+    previous = _catalog(*(f"model-{i}" for i in range(20)))
+    updated = _catalog("model-1", "model-2")
+    allowed_removals = set(refresh.unlisted_model_ids(previous, updated))
+
+    diff = refresh.compare_catalogs(
+        previous, updated, allowed_removals=allowed_removals
+    )
+
+    assert set(diff["removed"]) == allowed_removals
+
+
+def test_mass_deletion_with_unallowed_removal_is_rejected():
+    previous = _catalog(*(f"model-{i}" for i in range(20)))
+    updated = _catalog("model-1", "model-2")
+    allowed_removals = set(refresh.unlisted_model_ids(previous, updated))
+    allowed_removals.remove("model-0")
+
+    with pytest.raises(ValueError, match="suspicious deletion"):
+        refresh.compare_catalogs(
+            previous, updated, allowed_removals=allowed_removals
+        )
+
+
 def test_mass_deletion_can_be_allowed_for_selection_catalogs():
     previous = _catalog(*(f"model-{i}" for i in range(20)))
     updated = _catalog("model-1", "model-2")
@@ -943,6 +967,17 @@ def test_authoritative_billing_fields_can_clear_an_inferred_rate():
     updated["models"][0]["extra"]["officially_enumerated_billing_fields"] = [
         "cache_write_per_1m"
     ]
+
+    refresh.validate_refreshed_catalog(previous, updated)
+
+
+def test_refresh_guard_does_not_treat_billing_metadata_as_a_rate():
+    previous = _complete_catalog()
+    previous["models"][0]["extra"]["officially_enumerated_billing_fields"] = [
+        "cache_write_per_1m"
+    ]
+    updated = json.loads(json.dumps(previous))
+    updated["models"][0]["extra"].pop("officially_enumerated_billing_fields")
 
     refresh.validate_refreshed_catalog(previous, updated)
 
