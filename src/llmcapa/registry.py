@@ -114,6 +114,8 @@ class Registry:
         # Modellix is a gateway with its own provider/name model IDs.
         "modellix": ["modellix-ai"],
         "fal": ["fal-ai"],
+        "fish-audio": ["fish", "fishaudio"],
+        "elevenlabs": ["eleven-labs"],
         "cloudflare-workers-ai": ["cloudflare", "workers-ai"],
         "particle-ai": ["particle"],
         # mdx.MaaS exposes models through an OpenAI-compatible inference API.
