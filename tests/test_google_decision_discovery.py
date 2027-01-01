@@ -283,6 +283,105 @@ def test_discover_prices_from_single_table_without_tier_tabs():
     }
 
 
+def test_discover_prices_from_html_table_page_with_dated_rates():
+    from datetime import date
+
+    pricing_markdown = """## Gemini 3.8 Flash {#gemini-3.8-flash}
+
+Standard
+
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Free Tier</th>
+<th>Paid Tier, per 1M tokens in USD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th>Input price</th>
+<th>Free of charge</th>
+<th>$0.75 through December 31, 2026.
+$1.50 starting January 1, 2027.</th>
+</tr>
+<tr>
+<td>Output price (including thinking tokens)</td>
+<td>Free of charge</td>
+<td>$3.75 through December 31, 2026.
+$7.50 starting January 1, 2027.</td>
+</tr>
+</tbody>
+</table>
+
+Batch
+
+<table>
+<tbody>
+<tr>
+<th>Input price</th>
+<th>Not available</th>
+<th>$0.375 through December 31, 2026.
+$0.75 starting January 1, 2027.</th>
+</tr>
+<tr>
+<td>Output price (including thinking tokens)</td>
+<td>Not available</td>
+<td>$1.875 through December 31, 2026.
+$3.75 starting January 1, 2027.</td>
+</tr>
+</tbody>
+</table>
+"""
+    page_html = f"<noscript><pre>{escape(pricing_markdown)}</pre></noscript>"
+
+    # The Standard table wins over Batch, and the dated rate in effect
+    # on the run date is the one recorded.
+    assert updater.discover_prices(page_html, today=date(2027, 1, 1)) == {
+        "gemini-3.8-flash": (1.5, 7.5, 0)
+    }
+    assert updater.discover_prices(page_html, today=date(2026, 12, 31)) == {
+        "gemini-3.8-flash": (0.75, 3.75, 0)
+    }
+
+
+def test_price_as_of_allows_a_modality_note_before_the_date():
+    from datetime import date
+
+    cell = (
+        "$1.00 (text / image / video / audio) through December 31, 2026. "
+        "$2.00 (text / image / video / audio) starting January 1, 2027."
+    )
+    assert updater._price_as_of(cell, date(2026, 12, 31)) == 1.0
+    assert updater._price_as_of(cell, date(2027, 1, 1)) == 2.0
+    assert updater._price_as_of("$4.00", date(2027, 1, 1)) == 4.0
+
+
+def test_price_as_of_same_date_rates_keep_the_first_modality():
+    from datetime import date
+
+    cell = (
+        "$0.50 (text) through December 31, 2026. "
+        "$9.00 (audio) through December 31, 2026. "
+        "$1.00 (text) starting January 1, 2027. "
+        "$18.00 (audio) starting January 1, 2027."
+    )
+    assert updater._price_as_of(cell, date(2027, 1, 1)) == 1.0
+    assert updater._price_as_of(cell, date(2026, 12, 31)) == 0.5
+
+
+def test_discover_prices_fails_closed_when_sections_yield_no_prices():
+    import pytest
+
+    sections = "\n\n".join(
+        f"## Model {n} {{#gemini-x-{n}}}\n\nNo pricing table here." for n in range(10)
+    )
+    page_html = f"<noscript><pre>{escape(sections)}</pre></noscript>"
+
+    with pytest.raises(ValueError, match="derived prices for only 0"):
+        updater.discover_prices(page_html)
+
+
 def test_discover_modality_pricing_from_official_table():
     pricing_markdown = """## Gemini Live Alpha  {% id="gemini-99-live-alpha" %}
 

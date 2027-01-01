@@ -14,7 +14,7 @@ import ssl
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -174,17 +174,104 @@ def _pricing_table_feature_price(section: str, label: str) -> float | None:
 def _markdown_model_sections(markdown: str):
     """Yield model IDs and their pricing-page sections from official Markdown."""
     headings = list(
-        re.finditer(r'(?m)^##\s+.*?\{%\s*id="(gemini-[^"]+)"\s*%\}', markdown)
+        re.finditer(
+            r'(?m)^##\s+.*?(?:\{%\s*id="(gemini-[^"]+)"\s*%\}|\{#(gemini-[^}]+)\})',
+            markdown,
+        )
     )
     for index, heading in enumerate(headings):
         end = (
             headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
         )
-        yield heading.group(1), markdown[heading.start() : end]
+        yield heading.group(1) or heading.group(2), markdown[heading.start() : end]
+
+
+def _html_paid_price_cell(section: str, label: str) -> str | None:
+    """Return the paid-tier cell text for a feature row in an HTML table."""
+    for row in re.finditer(r"<tr[^>]*>(.*?)</tr>", section, re.DOTALL | re.IGNORECASE):
+        cells = re.findall(
+            r"<t[hd][^>]*>(.*?)</t[hd]>", row.group(1), re.DOTALL | re.IGNORECASE
+        )
+        if len(cells) < 3:
+            continue
+        first = re.sub(r"<[^>]+>", "", cells[0]).strip()
+        if not re.match(rf"{re.escape(label)}\b", first, re.IGNORECASE):
+            continue
+        return re.sub(r"<[^>]+>", "", cells[-1]).strip()
+    return None
+
+
+def _standard_price_source(section: str) -> str | None:
+    """Return the Standard tier's pricing markup from a model section."""
+    tab = re.search(
+        r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}',
+        section,
+        re.DOTALL,
+    )
+    if tab:
+        return tab.group(1)
+    tier = re.search(r"(?m)^Standard[ \t]*$", section)
+    if tier:
+        table = re.search(
+            r"<table.*?</table>", section[tier.end() :], re.DOTALL | re.IGNORECASE
+        )
+        if table:
+            return table.group(0)
+    if "{% tabs" not in section and re.search(
+        r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE
+    ):
+        # Some official products publish a single pricing table
+        # directly instead of using tier tabs.
+        return section
+    return None
+
+
+def _price_as_of(cell: str, today: date) -> float | None:
+    """Resolve a price cell to the rate in effect on ``today``.
+
+    Cells may carry dated rates ("$0.75 through December 31, 2026.
+    $1.50 starting January 1, 2027."); the rate whose period covers
+    ``today`` wins.  Undated cells keep the first stated price.
+    """
+
+    def _day(text: str) -> date:
+        return datetime.strptime(text, "%B %d, %Y").date()
+
+    starts = [
+        (_day(match.group(2)), float(match.group(1)))
+        for match in re.finditer(
+            r"\$([0-9]+(?:\.[0-9]+)?)(?:\s*\([^)]*\))?\s+starting\s+([A-Z][a-z]+ \d{1,2}, \d{4})",
+            cell,
+        )
+    ]
+    throughs = [
+        (_day(match.group(2)), float(match.group(1)))
+        for match in re.finditer(
+            r"\$([0-9]+(?:\.[0-9]+)?)(?:\s*\([^)]*\))?\s+through\s+([A-Z][a-z]+ \d{1,2}, \d{4})",
+            cell,
+        )
+    ]
+    if starts:
+        started = [(day, price) for day, price in starts if day <= today]
+        if started:
+            # A cell may state several modalities' rates for the same
+            # date; the first stated rate is the base one, matching
+            # parse_price's first-price convention.
+            latest = max(day for day, _price in started)
+            return next(price for day, price in started if day == latest)
+        if throughs and today <= throughs[0][0]:
+            return throughs[0][1]
+        return None
+    if throughs:
+        return throughs[0][1] if today <= throughs[0][0] else None
+    return parse_price(cell)
 
 
 def _markdown_paid_price_cell(section: str, label: str) -> str | None:
     """Return the paid-tier cell for a feature row in a docs Markdown table."""
+    html_cell = _html_paid_price_cell(section, label)
+    if html_cell is not None:
+        return html_cell
     for row in re.split(r"(?m)^[ \t]*---[ \t]*$", section):
         first_cell = re.search(r"(?m)^[ \t]*\*[ \t]*(.*?)\s*$", row)
         if not first_cell or not re.match(
@@ -200,8 +287,11 @@ def _markdown_paid_price_cell(section: str, label: str) -> str | None:
 
 def discover_prices(
     page_html: str | None = None,
+    today: date | None = None,
 ) -> dict[str, tuple[float, float, int]]:
     """Read model IDs and current token prices from Google's pricing tables."""
+    if today is None:
+        today = date.today()
     html = page_html if page_html is not None else fetch(SOURCE)
     headings = list(
         re.finditer(
@@ -217,31 +307,26 @@ def discover_prices(
     # for cached/legacy pages, but does not contain the current Gemini 4 rows.
     if not headings:
         markdown = google_docs_markdown(html)
-        for model_id, section in _markdown_model_sections(markdown):
-            standard_tab = re.search(
-                r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}',
-                section,
-                re.DOTALL,
-            )
-            if standard_tab:
-                price_source = standard_tab.group(1)
-            elif "{% tabs" not in section and re.search(
-                r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE
-            ):
-                # Some official products publish a single pricing table
-                # directly instead of using tier tabs.
-                price_source = section
-            else:
+        sections = list(_markdown_model_sections(markdown))
+        for model_id, section in sections:
+            price_source = _standard_price_source(section)
+            if price_source is None:
                 continue
 
             input_cell = _markdown_paid_price_cell(price_source, "Input price")
             output_cell = _markdown_paid_price_cell(price_source, "Output price")
-            inp = parse_price(input_cell) if input_cell else None
-            out = parse_price(output_cell) if output_cell else None
+            inp = _price_as_of(input_cell, today) if input_cell else None
+            out = _price_as_of(output_cell, today) if output_cell else None
             if inp is not None and out is not None:
                 # Pricing pages do not publish context limits. They are read
                 # from each model's official detail page below.
                 discovered[model_id] = (inp, out, 0)
+        if len(sections) >= 10 and len(discovered) < 10:
+            raise ValueError(
+                "Google pricing page: parsed "
+                f"{len(sections)} model sections but derived prices for only "
+                f"{len(discovered)}; the page format may have changed"
+            )
         return discovered
 
     for index, match in enumerate(headings):
@@ -260,7 +345,7 @@ def discover_prices(
             if not row:
                 return None
             cells = re.findall(r"<td[^>]*>(.*?)</td>", row.group(0), re.DOTALL)
-            return parse_price(cells[-1]) if cells else None
+            return _price_as_of(cells[-1], today) if cells else None
 
         inp, out = paid_price("Input price"), paid_price("Output price")
         if inp is not None and out is not None:
@@ -287,18 +372,8 @@ def discover_modality_pricing(
         re.IGNORECASE,
     )
     for model_id, section in _markdown_model_sections(markdown):
-        standard_tab = re.search(
-            r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}',
-            section,
-            re.DOTALL,
-        )
-        if standard_tab:
-            price_source = standard_tab.group(1)
-        elif "{% tabs" not in section and re.search(
-            r"Paid Tier,\s*per 1M tokens in USD", section, re.IGNORECASE
-        ):
-            price_source = section
-        else:
+        price_source = _standard_price_source(section)
+        if price_source is None:
             continue
 
         for direction, label in (("input", "Input price"), ("output", "Output price")):
@@ -365,12 +440,8 @@ def parse_model_metadata(
         if match:
             metadata[key] = int(match.group(1).replace(",", ""))
 
-    input_match = re.search(
-        r"(?im)^.*?\*\*Inputs\*\*\s*([^\r\n]+)", markdown
-    )
-    output_match = re.search(
-        r"(?im)^.*?\*\*Output\*\*\s*([^\r\n]+)", markdown
-    )
+    input_match = re.search(r"(?im)^.*?\*\*Inputs\*\*\s*([^\r\n]+)", markdown)
+    output_match = re.search(r"(?im)^.*?\*\*Output\*\*\s*([^\r\n]+)", markdown)
     inputs = _modalities_from_model_text(input_match.group(1)) if input_match else []
     outputs = _modalities_from_model_text(output_match.group(1)) if output_match else []
     if inputs:
@@ -620,11 +691,7 @@ def discover_decision_model_index(
     # while older versions emitted bullet rows and `---` separators. Match
     # either line form and bound each row at the next model link so the
     # Decisions API link inside the description is not mistaken for a row.
-    rows = list(
-        re.finditer(
-            r"(?m)^\s*(?:\*\s+)?\[([^\]]+)\]\(([^)]+)\)\s*$", markdown
-        )
-    )
+    rows = list(re.finditer(r"(?m)^\s*(?:\*\s+)?\[([^\]]+)\]\(([^)]+)\)\s*$", markdown))
     for index, match in enumerate(rows):
         title = match.group(1).strip()
         href = match.group(2).strip()
@@ -744,7 +811,7 @@ def _model_page_value(markdown: str, label: str) -> str | None:
         value = line.strip()
         if not value:
             continue
-        if value.startswith("**") or value.startswith("##"):
+        if value.startswith(("**", "##")):
             return None
         return value
     return None
