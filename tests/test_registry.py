@@ -305,7 +305,7 @@ def test_particle_ai_provider_models_are_bundled_and_provider_scoped():
 
 def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
     models = llmcapa.list_models(provider="fish-audio")
-    assert len(models) == 12
+    assert len(models) == 14
     assert all(cap.provider == "fish-audio" for cap in models)
     assert llmcapa.list_models(provider="fish") == models
     assert llmcapa.list_models(provider="fishaudio") == models
@@ -322,7 +322,7 @@ def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
     assert free.extra["price_per_1m_bytes"] == 0.0
 
     stt = llmcapa.get("transcribe-2-pro", provider="fish-audio")
-    assert stt.extra["price_per_hour"] == 0.06
+    assert stt.extra["price_per_hour"] == 0.16
     assert stt.audio is not None and stt.audio.transcription is True
     assert stt.audio.diarization is True
 
@@ -333,8 +333,8 @@ def test_fish_audio_provider_models_are_bundled_and_provider_scoped():
     assert realtime.extra["price_per_session_hour"] == 1.2
 
     for retired_model in ("s1", "transcribe-1"):
-        with pytest.raises(ModelNotFoundError):
-            llmcapa.get(retired_model, provider="fish-audio")
+        legacy = llmcapa.get(retired_model, provider="fish-audio")
+        assert legacy.deprecated is True
 
 
 def test_elevenlabs_provider_models_are_bundled_and_provider_scoped():

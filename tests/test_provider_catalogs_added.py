@@ -73,6 +73,12 @@ def test_nebius_parser_maps_official_context_pricing_and_features() -> None:
     assert model["pricing"]["input_per_1m"] == 0.5
 
 
+def test_nebius_preserves_existing_models_missing_from_partial_api_snapshot() -> None:
+    old = {"provider": "nebius", "model_id": "legacy/model", "display_name": "Legacy"}
+    result = _update_nebius.catalog_to_models([], [old])
+    assert result == [old]
+
+
 def test_deepinfra_parser_converts_prices_and_skips_non_llm_models() -> None:
     record = {
         "model_name": "Qwen/Qwen-test-model",

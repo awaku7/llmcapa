@@ -297,17 +297,38 @@ def parse_pricing(markdown: str, *, today: date) -> dict[str, dict[str, Any]]:
         if price_key == "price_per_1m_bytes":
             row = _row_for(tts_rows, model_id)
             value = _amount(row[1]) if row and len(row) > 1 else None
+            # Fish retired S1 on 2026-12-31; the official pricing page says
+            # S1 requests are served and billed as s3-pro. Keep the legacy
+            # catalog row but apply that explicitly documented current rate.
+            if (
+                value is None
+                and model_id == "s1"
+                and spec.get("deprecated")
+                and re.search(r"S1 was retired", markdown, re.IGNORECASE)
+                and re.search(r"served\s+by `s3-pro`", markdown, re.IGNORECASE)
+                and re.search(r"billed as `s3-pro`", markdown, re.IGNORECASE)
+            ):
+                replacement = _row_for(tts_rows, "s3-pro")
+                value = _amount(replacement[1]) if replacement and len(replacement) > 1 else None
             if value is None:
                 raise ValueError(f"Fish Audio pricing has no TTS price for {model_id}")
             result[model_id] = {"price_per_1m_bytes": value}
         elif price_key in {"price_per_hour", "price_per_session_hour"}:
             if str(spec["kind"]).startswith("stt"):
                 row = _row_for(asr_rows, model_id)
-                if row is None or len(row) < 3:
+                if row is None and model_id == "transcribe-1" and re.search(
+                    r"`transcribe-1` was retired", markdown, re.IGNORECASE
+                ):
+                    result[model_id] = {}
+                    continue
+                if row is None or len(row) < 2:
                     raise ValueError(
                         f"Fish Audio pricing has no ASR row for {model_id}"
                     )
-                cell = row[2] if today >= ASR_PRICE_CUTOVER else row[1]
+                cell = (
+                    row[2] if len(row) >= 3 and today >= ASR_PRICE_CUTOVER
+                    else row[1]
+                )
                 if "retired" in cell.casefold():
                     result[model_id] = {}
                     continue

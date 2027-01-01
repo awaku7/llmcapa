@@ -31,9 +31,11 @@ FISH_PRICING = r"""
 | `drama-3` | \$50.00 / M UTF-8 bytes |
 | `s2.1-pro` | \$15.00 / M UTF-8 bytes |
 | `s2-pro` | \$15.00 / M UTF-8 bytes |
-| `s1` (deprecated, retiring December 31, 2026) | \$15.00 / M UTF-8 bytes |
+
 
 ### Automatic Speech Recognition (ASR) Models
+
+S1 was retired on December 31, 2026. Requests that specify `s1` are served by `s3-pro` and billed as `s3-pro`, at the same list price.
 
 | Model Name | Price through December 31, 2026 (USD) | Price from January 1, 2027 (USD) |
 | - | - | - |
@@ -77,6 +79,7 @@ def test_fish_pricing_current_rates():
     prices = updater.parse_pricing(FISH_PRICING, today=date(2026, 12, 28))
     assert prices["s3-pro"] == {"price_per_1m_bytes": 15.0}
     assert prices["s3-pro-free"] == {"price_per_1m_bytes": 0.0}
+    assert prices["s1"] == {"price_per_1m_bytes": 15.0}
     assert prices["drama-3"] == {"price_per_1m_bytes": 50.0}
     assert prices["transcribe-2-pro"] == {"price_per_hour": 0.06}
     assert prices["transcribe-stream-2"] == {"price_per_session_hour": 0.12}

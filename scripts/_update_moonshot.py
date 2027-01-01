@@ -226,13 +226,20 @@ def parse_thinking_models(markdown: str) -> dict[str, list[str]]:
     return efforts
 
 
-def parse_vision_models(markdown: str) -> set[str]:
-    """Models the vision guide names as taking text, image and video input."""
+def parse_vision_models(markdown: str, model_ids=None) -> set[str]:
+    """Models the vision guide documents as taking text, image, and video input."""
     for line in markdown.splitlines():
         if "support text, image, and video input" in line:
             models = set(re.findall(r"`(kimi-[a-z0-9.\-]+)`", line))
             if models:
                 return models
+            # The guide now describes capability by series rather than
+            # enumerating model IDs; intersect that statement with the live
+            # official model list instead of guessing IDs.
+            if re.search(r"\bK3 series models\b", line, re.IGNORECASE) and model_ids is not None:
+                models = {model_id for model_id in model_ids if re.match(r"^kimi-k3(?:[.-]|$)", model_id)}
+                if models:
+                    return models
     raise ValueError("vision guide names no models")
 
 
@@ -347,7 +354,7 @@ def build(
     contexts = parse_series_contexts(pricing_markdown)
     current, deprecated = parse_model_list(models_markdown)
     efforts = parse_thinking_models(thinking_markdown)
-    vision_models = parse_vision_models(vision_markdown)
+    vision_models = parse_vision_models(vision_markdown, current)
     variants = _variant_bases(current)
 
     models: list[dict] = []

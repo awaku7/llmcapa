@@ -55,7 +55,9 @@ def fetch_catalog() -> Any:
     return payload
 
 
-def catalog_to_models(payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def catalog_to_models(
+    payload: list[dict[str, Any]], existing: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     by_id: dict[str, dict[str, Any]] = {}
     for model in payload:
         if not isinstance(model, dict):
@@ -169,11 +171,18 @@ def catalog_to_models(payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             flavors.append(variant)
                 old["pricing"] = None
 
+    # The public endpoint can temporarily omit still-listed model IDs. Keep
+    # those prior records until the source explicitly returns them again; this
+    # prevents a partial upstream snapshot from deleting catalog entries.
+    for old in existing or []:
+        if isinstance(old, dict) and old.get("model_id") and old["model_id"] not in by_id:
+            by_id[old["model_id"]] = old
     return [by_id[key] for key in sorted(by_id)]
 
 
 def main() -> None:
-    models = catalog_to_models(fetch_catalog())
+    previous_payload = json.loads(DATA.read_text(encoding="utf-8"))
+    models = catalog_to_models(fetch_catalog(), previous_payload.get("models", []))
     if not models:
         raise RuntimeError("Nebius API returned no supported public models")
     DATA.write_text(
