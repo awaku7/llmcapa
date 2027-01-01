@@ -301,7 +301,7 @@ def text_row(
         aliases.insert(0, "grok-4.20-multi-agent")
 
     extra: dict = {
-        "source": f"{SOURCE}/{mid}" if mid.startswith("grok-4") else SOURCE,
+        "source": f"{SOURCE}/{mid}" if mid.startswith(("grok-4", "grok-5")) else SOURCE,
         "max_output_tokens_status": output_status,
     }
     if output_source:
@@ -309,7 +309,9 @@ def text_row(
     if cache is not None:
         extra["cached_input_per_1m"] = float(cache)
     if long_in is not None:
-        extra["long_context_threshold_tokens"] = LONG_CTX_THRESHOLD
+        extra["long_context_threshold_tokens"] = (
+            entry.get("longContextThresholdTokens") or LONG_CTX_THRESHOLD
+        )
         extra["long_input_per_1m"] = float(long_in)
     if long_cache is not None:
         extra["long_cached_input_per_1m"] = float(long_cache)

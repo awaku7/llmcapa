@@ -43,6 +43,51 @@ def test_pricing_scraper_does_not_fabricate_output_cap():
     assert "maxCompletionLength" not in record
 
 
+def test_pricing_scraper_strips_annotations_and_reads_non_200k_tier():
+    scraper = _load("scrape_xai")
+    source = (
+        "| Model | Context | Input / 1M tokens | "
+        "Cached input / 1M tokens | Output / 1M tokens |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| grok-5-beta (Beta) (< 256k prompt tokens) | 576k | "
+        "$1.00 (list price $2.00) | $0.10 (list price $0.20) | "
+        "$3.00 (list price $6.00) |\n"
+        "| grok-5-beta (Beta) (≥ 256k prompt tokens) | 576k | "
+        "$2.00 (list price $4.00) | $0.20 (list price $0.40) | "
+        "$6.00 (list price $12.00) |\n"
+    )
+    [record] = scraper.parse(source)
+    assert record["name"] == "grok-5-beta"
+    assert record["maxPromptLength"] == 576_000
+    assert record["promptTextTokenPrice"] == 1.0
+    assert record["cachedPromptTokenPrice"] == 0.1
+    assert record["completionTextTokenPrice"] == 3.0
+    assert record["promptTextTokenPriceLongContext"] == 2.0
+    assert record["cachedPromptTokenPriceLongContext"] == 0.2
+    assert record["completionTextTokenPriceLongContext"] == 6.0
+    assert record["longContextThresholdTokens"] == 256_000
+
+
+def test_text_row_uses_scraped_long_context_threshold():
+    updater = _load("update_xai")
+    entry = _entry(
+        promptTextTokenPriceLongContext=4,
+        cachedPromptTokenPriceLongContext=0.2,
+        completionTextTokenPriceLongContext=12,
+        longContextThresholdTokens=256_000,
+    )
+    record = updater.text_row(entry)
+    assert record["extra"]["long_context_threshold_tokens"] == 256_000
+    assert record["extra"]["long_input_per_1m"] == 4.0
+    # Without a scraped threshold the historical xAI default applies.
+    entry = _entry(
+        promptTextTokenPriceLongContext=4,
+        completionTextTokenPriceLongContext=12,
+    )
+    record = updater.text_row(entry)
+    assert record["extra"]["long_context_threshold_tokens"] == 200_000
+
+
 def test_explicit_published_output_limit_is_recorded():
     updater = _load("update_xai")
     record = updater.text_row(_entry(maxCompletionLength=64_000))
