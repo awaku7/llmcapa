@@ -246,13 +246,16 @@ def _mods(nums: list[int] | None) -> list[str]:
 def _supports_responses_api(model_id: str) -> bool:
     """Responses API support starts at grok-4.7 (owner decision, 2027-01-01).
 
-    The version is read from the model id numerically, so the 4.20
-    date-versioned line also counts as 4.7 or later.
+    The 4.20 line is date-versioned (grok-4.20-0309) and sits below
+    4.3 in the official table, so it is excluded even though 20
+    reads larger than 7.
     """
     match = re.match(r"grok-(\d+)(?:\.(\d+))?", model_id)
     if not match:
         return False
     version = (int(match.group(1)), int(match.group(2) or 0))
+    if version == (4, 20):
+        return False
     return version >= (4, 7)
 
 
