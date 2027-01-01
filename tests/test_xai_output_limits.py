@@ -68,6 +68,23 @@ def test_pricing_scraper_strips_annotations_and_reads_non_200k_tier():
     assert record["longContextThresholdTokens"] == 256_000
 
 
+def test_responses_api_support_starts_at_grok_4_7():
+    updater = _load("update_xai")
+    assert updater.text_row(_entry("grok-4.6"))["supports_responses_api"] is False
+    assert updater.text_row(_entry("grok-4.7"))["supports_responses_api"] is True
+    assert updater.text_row(_entry("grok-5-beta"))["supports_responses_api"] is True
+    # The 4.20 date-versioned line reads numerically as 4.7 or later.
+    assert (
+        updater.text_row(_entry("grok-4.20-0309-reasoning"))[
+            "supports_responses_api"
+        ]
+        is True
+    )
+    assert updater.text_row(_entry("grok-build-0.1"))["supports_responses_api"] is (
+        False
+    )
+
+
 def test_text_row_uses_scraped_long_context_threshold():
     updater = _load("update_xai")
     entry = _entry(

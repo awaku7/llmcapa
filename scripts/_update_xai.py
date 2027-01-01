@@ -243,6 +243,19 @@ def _mods(nums: list[int] | None) -> list[str]:
     return out or ["text"]
 
 
+def _supports_responses_api(model_id: str) -> bool:
+    """Responses API support starts at grok-4.7 (owner decision, 2027-01-01).
+
+    The version is read from the model id numerically, so the 4.20
+    date-versioned line also counts as 4.7 or later.
+    """
+    match = re.match(r"grok-(\d+)(?:\.(\d+))?", model_id)
+    if not match:
+        return False
+    version = (int(match.group(1)), int(match.group(2) or 0))
+    return version >= (4, 7)
+
+
 def _is_reasoning(name: str) -> bool:
     n = name.lower()
     if "non-reasoning" in n:
@@ -336,7 +349,7 @@ def text_row(
         "supports_vision": vision,
         "supports_reasoning": reasoning,
         "supports_chat_completion": True,
-        "supports_responses_api": mid == "grok-4.7",
+        "supports_responses_api": _supports_responses_api(mid),
         "supports_reasoning_effort": effort_values is not None,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,
