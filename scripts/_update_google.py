@@ -254,7 +254,11 @@ def _price_as_of(cell: str, today: date) -> float | None:
     if starts:
         started = [(day, price) for day, price in starts if day <= today]
         if started:
-            return max(started)[1]
+            # A cell may state several modalities' rates for the same
+            # date; the first stated rate is the base one, matching
+            # parse_price's first-price convention.
+            latest = max(day for day, _price in started)
+            return next(price for day, price in started if day == latest)
         if throughs and today <= throughs[0][0]:
             return throughs[0][1]
         return None

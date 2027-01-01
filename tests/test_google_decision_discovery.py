@@ -357,6 +357,19 @@ def test_price_as_of_allows_a_modality_note_before_the_date():
     assert updater._price_as_of("$4.00", date(2027, 1, 1)) == 4.0
 
 
+def test_price_as_of_same_date_rates_keep_the_first_modality():
+    from datetime import date
+
+    cell = (
+        "$0.50 (text) through December 31, 2026. "
+        "$9.00 (audio) through December 31, 2026. "
+        "$1.00 (text) starting January 1, 2027. "
+        "$18.00 (audio) starting January 1, 2027."
+    )
+    assert updater._price_as_of(cell, date(2027, 1, 1)) == 1.0
+    assert updater._price_as_of(cell, date(2026, 12, 31)) == 0.5
+
+
 def test_discover_prices_fails_closed_when_sections_yield_no_prices():
     import pytest
 
