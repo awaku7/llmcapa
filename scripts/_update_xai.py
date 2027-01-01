@@ -243,6 +243,22 @@ def _mods(nums: list[int] | None) -> list[str]:
     return out or ["text"]
 
 
+def _supports_responses_api(model_id: str) -> bool:
+    """Responses API support starts at grok-4.7 (owner decision, 2027-01-01).
+
+    The 4.20 line is date-versioned (grok-4.20-0309) and sits below
+    4.3 in the official table, so it is excluded even though 20
+    reads larger than 7.
+    """
+    match = re.match(r"grok-(\d+)(?:\.(\d+))?", model_id)
+    if not match:
+        return False
+    version = (int(match.group(1)), int(match.group(2) or 0))
+    if version == (4, 20):
+        return False
+    return version >= (4, 7)
+
+
 def _is_reasoning(name: str) -> bool:
     n = name.lower()
     if "non-reasoning" in n:
@@ -301,7 +317,7 @@ def text_row(
         aliases.insert(0, "grok-4.20-multi-agent")
 
     extra: dict = {
-        "source": f"{SOURCE}/{mid}" if mid.startswith("grok-4") else SOURCE,
+        "source": f"{SOURCE}/{mid}" if mid.startswith(("grok-4", "grok-5")) else SOURCE,
         "max_output_tokens_status": output_status,
     }
     if output_source:
@@ -309,7 +325,9 @@ def text_row(
     if cache is not None:
         extra["cached_input_per_1m"] = float(cache)
     if long_in is not None:
-        extra["long_context_threshold_tokens"] = LONG_CTX_THRESHOLD
+        extra["long_context_threshold_tokens"] = (
+            entry.get("longContextThresholdTokens") or LONG_CTX_THRESHOLD
+        )
         extra["long_input_per_1m"] = float(long_in)
     if long_cache is not None:
         extra["long_cached_input_per_1m"] = float(long_cache)
@@ -334,7 +352,7 @@ def text_row(
         "supports_vision": vision,
         "supports_reasoning": reasoning,
         "supports_chat_completion": True,
-        "supports_responses_api": mid == "grok-4.7",
+        "supports_responses_api": _supports_responses_api(mid),
         "supports_reasoning_effort": effort_values is not None,
         "supports_thinking_budget": False,
         "supports_anthropic_api": False,

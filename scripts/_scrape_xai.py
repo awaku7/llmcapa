@@ -54,7 +54,7 @@ def parse(text: str) -> list[dict]:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if len(cells) != 5:
             continue
-        model = re.sub(r"\s*\([^)]*\)\s*$", "", cells[0]).strip()
+        model = re.sub(r"\s*\([^)]*\)", "", cells[0]).strip()
         if not model or model.lower() == "model":
             continue
         price = lambda s: (
@@ -73,8 +73,10 @@ def parse(text: str) -> list[dict]:
             "cachedPromptTokenPrice": price(cells[3]),
             "completionTextTokenPrice": price(cells[4]),
         }
-        if "≥ 200k" in cells[0] or ">= 200k" in cells[0]:
+        threshold = re.search(r"(?:≥|>=)\s*([\d.]+\s*[kKmM])", cells[0])
+        if threshold:
             row["_longContext"] = True
+            row["_longContextThreshold"] = context_tokens(threshold.group(1))
         rows.append(row)
     unique: dict[str, dict] = {}
     for row in rows:
@@ -82,7 +84,9 @@ def parse(text: str) -> list[dict]:
         existing = unique.get(model)
         if existing is None:
             existing = {
-                key: value for key, value in row.items() if key != "_longContext"
+                key: value
+                for key, value in row.items()
+                if key not in {"_longContext", "_longContextThreshold"}
             }
             unique[model] = existing
         elif row.get("_longContext"):
@@ -93,6 +97,8 @@ def parse(text: str) -> list[dict]:
             existing["completionTextTokenPriceLongContext"] = row[
                 "completionTextTokenPrice"
             ]
+            if row.get("_longContextThreshold"):
+                existing["longContextThresholdTokens"] = row["_longContextThreshold"]
     return list(unique.values())
 
 
