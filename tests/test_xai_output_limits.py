@@ -75,9 +75,7 @@ def test_responses_api_support_starts_at_grok_4_7():
     assert updater.text_row(_entry("grok-5-beta"))["supports_responses_api"] is True
     # The 4.20 date-versioned line reads numerically as 4.7 or later.
     assert (
-        updater.text_row(_entry("grok-4.20-0309-reasoning"))[
-            "supports_responses_api"
-        ]
+        updater.text_row(_entry("grok-4.20-0309-reasoning"))["supports_responses_api"]
         is True
     )
     assert updater.text_row(_entry("grok-build-0.1"))["supports_responses_api"] is (
